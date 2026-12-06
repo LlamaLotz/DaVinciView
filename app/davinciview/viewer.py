@@ -132,6 +132,15 @@ PAGE = r"""<!doctype html>
     const exact = Math.abs(dpr - Math.round(dpr)) < 0.001;
     bits.push('dpr ' + dpr.toFixed(2) + (exact ? '' : ' (scaled!)'));
     bits.push(mode === 'actual' ? '1:1' : 'fit');
+    // How much the panel is resampling: <100% means we are downscaling, which
+    // hides grain and aliasing, so it must not be mistaken for 1:1.
+    const shown = img.getBoundingClientRect().width * dpr;
+    if (img.naturalWidth && shown > 0) {
+      bits.push(Math.round((shown / img.naturalWidth) * 100) + '%');
+    }
+    if (mode === 'actual' && img.getBoundingClientRect().width > window.innerWidth + 1) {
+      bits.push('scroll to pan');
+    }
     if (current && current.file) bits.push(current.file);
     if (current && current.bit_depth) bits.push(current.bit_depth + '-bit');
     hud.textContent = bits.join('  ');

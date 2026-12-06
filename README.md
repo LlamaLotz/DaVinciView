@@ -11,10 +11,25 @@ still over the network. The Air is only a colour-managed screen.
 | `app/sender.py` | ThinkPad | Exports the current frame, tags it sRGB, writes `latest.*` atomically |
 | `app/viewer.py` | ThinkPad or Air | Serves the shared folder and a single black page |
 | `hotkey.ahk` | ThinkPad | Binds **F9** to the sender |
-| `send.bat` / `start-viewer.bat` | ThinkPad | Double-click wrappers |
+| `send.bat` / `start-viewer.bat` / `start-hotkey.bat` | ThinkPad | Double-click wrappers |
 
-No third-party Python packages are needed. 16-bit TIFF writing and ICC tagging
-are done in pure stdlib.
+No third-party Python packages are needed. 16-bit TIFF writing, ICC tagging
+and the HTTP server are all pure stdlib. AutoHotkey v2 is the one extra
+program (install once with `winget install --id AutoHotkey.AutoHotkey -e`).
+
+## Daily use
+
+1. Open Resolve and put the playhead where you want to judge.
+2. Press **F9**. The tray shows "Exporting current frame…" then "Frame published".
+   A 4K frame with NR takes about 10 seconds here.
+3. On the Air, the page picks it up within ~1.5s. Press **2** for true 1:1.
+   A 50 MB frame takes about 5–8s to cross Tailscale.
+4. The HUD reports the **scale percentage**. At 4K on the Air's 2560-wide panel,
+   `fit` reads about `67%` — that is a downscale, so it hides grain and aliasing.
+   `1:1` reads `100%` but overflows the screen; scroll to pan around the frame.
+   Judge grain, sharpening and aliasing only at `100%`.
+
+History keeps up to 30 frames but stops at 1 GB, so the share prunes itself.
 
 ## Quick start (dry run, no Resolve)
 
@@ -64,22 +79,46 @@ A bare `mount_smbfs` without the keychain entry fails with
 
 ## With Resolve
 
-1. Preferences → System → General → **External scripting = Local**.
-2. Set `RESOLVE_SCRIPT_API` and `RESOLVE_SCRIPT_LIB` if the module is not found
-   (they point at Resolve's `Support/Developer/Scripting` folder).
-3. Press **F9** to grab the current frame. **Shift+F9** forces the 16-bit
-   single-frame render path if the instant export comes out 8-bit.
-4. **Ctrl+Shift+F9** republishes the synthetic test chart.
+External scripting is already enabled (`System.Scripting.Mode = 1`), and
+`fusionscript.dll` sits in the default location the module hardcodes, so nothing
+needs configuring.
 
-The sender tries `ExportCurrentFrameAsStill` first, then falls back to
-`GrabStill` + gallery `ExportStills`. Both are real Resolve API calls. The
-instant export can come out 8-bit; `--render-frame` (Shift+F9) forces the
-16-bit path instead.
+Verified against **Resolve 21.2.0.6** on a 4K project:
 
-> Note: `--render-frame` currently runs the same export chain and will not
-> silently produce a lower-bit file (it reports the bit depth it got). A true
-> 16-bit single-frame *render* is the next step if the instant export proves
-> 8-bit on your Resolve version.
+- `Project.ExportCurrentFrameAsStill("…\frame.tif")` returns a real
+  **3840×2160, 16-bit, 3 samples/px, uncompressed** TIFF (49,766,400 pixel
+  bytes) with the full node tree and NR baked in.
+- Resolve writes **no ICC tag**, so the sender grafts the sRGB profile on by
+  appending a new IFD — the pixel bytes are left bit-identical (verified by
+  comparing all 49,766,400 bytes before and after).
+- The gallery route (`GrabStill` + `ExportStills`) produces the same 16-bit
+  TIFF and is kept as a fallback; the temporary still is deleted afterwards so
+  your Gallery does not fill up.
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| **F9** | Export the current frame and publish it (fast path) |
+| **Ctrl+F9** | Probe: report project, timeline, timecode and real bit depth without publishing |
+| **Ctrl+Shift+F9** | Publish the synthetic test chart (no Resolve needed) |
+
+`Ctrl+F9` is the one to reach for if a frame looks wrong — it prints exactly
+what Resolve handed over, so you can see whether you got 16-bit and whether an
+ICC profile was attached.
+
+## The colour-management caveat
+
+An exported still is **not** guaranteed to match Resolve's viewer. The viewer
+applies the project's display transform; the export writes the graded values
+plus the tag we add. On a `DaVinci YRGB` project the two usually agree, but a
+viewing LUT or a mismatched output gamma will make the Air look different from
+the LG.
+
+Check it once with the probe output and the test chart. If they disagree, fix
+the project's colour settings rather than the sender — a still cannot carry a
+viewing LUT.
+
 
 ## Validate once
 

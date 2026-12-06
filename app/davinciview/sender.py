@@ -33,6 +33,11 @@ from .testchart import build_chart
 
 IMAGE_EXTS = (".tif", ".tiff", ".png")
 
+# History bounds: 4K 16-bit frames are ~50 MB each, so cap by size as well as
+# count. A 1 GB budget leaves room for roughly 20 frames.
+MAX_HISTORY = 30
+MAX_HISTORY_BYTES = 1_000_000_000
+
 # Where Resolve is expected to live on Windows; also settable via env.
 _WIN_API = r"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting"
 
@@ -115,15 +120,22 @@ def _publish(out_dir: Path, src: Path, *, keep_history: bool, meta: dict) -> Pat
 
     _write_sidecar(latest, meta)
 
-    # Keep only the most recent frames to bound folder growth.
+    # Keep only the most recent frames to bound folder growth. A 4K 16-bit
+    # frame is ~50 MB, so prune by total size, not by a fixed count.
     if keep_history:
-        frames = sorted(out_dir.glob("frame*" + ext))
-        for old in frames[:-30]:
+        frames = sorted(out_dir.glob("frame*" + ext), reverse=True)
+        total = 0
+        for i, old in enumerate(frames):
             try:
-                old.unlink()
-                old.with_suffix(old.suffix + ".txt").unlink(missing_ok=True)
+                total += old.stat().st_size
             except OSError:
-                pass
+                continue
+            if i >= MAX_HISTORY or total > MAX_HISTORY_BYTES:
+                try:
+                    old.unlink()
+                    old.with_suffix(old.suffix + ".txt").unlink(missing_ok=True)
+                except OSError:
+                    pass
     return history if keep_history else latest
 
 
@@ -132,10 +144,11 @@ def _publish(out_dir: Path, src: Path, *, keep_history: bool, meta: dict) -> Pat
 # --------------------------------------------------------------------------- #
 
 def _ensure_tagged_tiff(src: Path, dst: Path) -> None:
-    """Ensure dst is a 16-bit TIFF carrying an sRGB ICC profile.
+    """Ensure dst carries an sRGB ICC profile without touching pixel data.
 
-    If src is already a 16-bit TIFF, re-wrap its pixel data with the ICC tag.
-    Otherwise we copy the bytes and warn: we will not silently down-convert.
+    Resolve's 16-bit TIFF export is the good case but comes out untagged, so we
+    graft the profile on. We never down-convert: if the source is 8-bit we still
+    tag it and say so, rather than silently shipping a lower-quality file.
     """
     icc = sRGB_profile_bytes()
     if not icc:
@@ -146,24 +159,23 @@ def _ensure_tagged_tiff(src: Path, dst: Path) -> None:
     if src.suffix.lower() in (".tif", ".tiff"):
         try:
             info = tiffwrite.read_tiff_info(str(src))
-            if info["bits_per_sample"] and all(b == 16 for b in info["bits_per_sample"]):
-                if info["icc_bytes"]:
-                    shutil.copyfile(src, dst)
-                    return
-                _log("warning: 16-bit TIFF without ICC; leaving as produced")
+            if info["icc_bytes"]:
+                _log("source TIFF already has an ICC profile; copying")
                 shutil.copyfile(src, dst)
                 return
+            size = tiffwrite.add_icc_tag(str(src), str(dst), icc)
+            bits = info["bits_per_sample"][0] if info["bits_per_sample"] else "?"
             _log(
-                "warning: Resolve produced %s-bit TIFF; use --render-frame for true 16-bit"
-                % (info["bits_per_sample"][0] if info["bits_per_sample"] else "?")
+                f"tagged {info['width']}x{info['height']} {bits}-bit TIFF "
+                f"with sRGB profile ({size/1e6:.1f} MB)"
             )
-            shutil.copyfile(src, dst)
             return
         except Exception as exc:  # noqa: BLE001 - keep pipeline alive
-            _log(f"warning: could not parse TIFF ({exc}); copying as-is")
+            _log(f"warning: could not tag TIFF ({exc}); copying as-is")
             shutil.copyfile(src, dst)
             return
 
+    # Non-TIFF (e.g. Resolve PNG): copy bytes unchanged.
     shutil.copyfile(src, dst)
 
 
@@ -228,12 +240,18 @@ def grab_from_resolve(out_dir: Path, *, keep_history: bool, render_frame: bool) 
     if not project:
         raise SystemExit("No project open in Resolve.")
 
+    timeline = project.GetCurrentTimeline()
+    where = ""
+    if timeline:
+        where = f"{timeline.GetName()} @ {timeline.GetCurrentTimecode()}"
+
     with tempfile.TemporaryDirectory() as td:
+        # Extension decides the format. TIFF is the lossless 16-bit route.
         tmp = Path(td) / "frame.tif"
         produced = None
 
         if not render_frame:
-            # Route 1: direct current-frame export.
+            # Route 1: direct current-frame export (full node tree, NR included).
             try:
                 if project.ExportCurrentFrameAsStill(str(tmp)) and tmp.exists():
                     produced = tmp
@@ -242,24 +260,38 @@ def grab_from_resolve(out_dir: Path, *, keep_history: bool, render_frame: bool) 
                 _log(f"ExportCurrentFrameAsStill failed: {exc}")
 
         if produced is None:
-            # Route 2: grab a gallery still, then export the album.
+            # Route 2: grab a gallery still, export the album, then remove the
+            # still so repeated grabs don't litter your Gallery.
+            still = None
+            album = None
             try:
-                tl = project.GetCurrentTimeline()
-                still = tl.GrabStill()
-                album = project.GetGallery().GetCurrentStillAlbum()
-                prefix = "dvv"
-                if album and album.ExportStills([still], td, prefix, "tif"):
-                    cands = sorted(Path(td).glob(prefix + "*.tif"))
-                    if cands:
-                        produced = cands[-1]
-                        _log("GrabStill + ExportStills succeeded")
+                still = timeline.GrabStill() if timeline else None
+                gallery = project.GetGallery()
+                album = gallery.GetCurrentStillAlbum() if gallery else None
+                if still and album:
+                    prefix = "dvv"
+                    if album.ExportStills([still], td, prefix, "tif"):
+                        cands = sorted(Path(td).glob(prefix + "*.tif"))
+                        if cands:
+                            produced = cands[-1]
+                            _log("GrabStill + ExportStills succeeded")
+                    else:
+                        _log("ExportStills returned False")
+                else:
+                    _log("GrabStill or gallery album unavailable")
             except Exception as exc:  # noqa: BLE001
                 _log(f"gallery export failed: {exc}")
+            finally:
+                if still is not None and album is not None:
+                    try:
+                        album.DeleteStills([still])
+                    except Exception:  # noqa: BLE001
+                        pass
 
         if produced is None:
             raise SystemExit(
-                "Both Resolve export routes failed. Try --render-frame (requires "
-                "16-bit single-frame render config) or check the scripting README."
+                "Both Resolve export routes failed. Check that a timeline is open "
+                "and the playhead is over a clip."
             )
 
         tagged = Path(td) / "tagged.tif"
@@ -267,13 +299,80 @@ def grab_from_resolve(out_dir: Path, *, keep_history: bool, render_frame: bool) 
         info = tiffwrite.read_tiff_info(str(tagged))
         meta = {
             "source": "resolve",
+            "project": project.GetName(),
+            "timeline": timeline.GetName() if timeline else "",
+            "timecode": timeline.GetCurrentTimecode() if timeline else "",
             "width": info["width"],
             "height": info["height"],
             "bit_depth": info["bits_per_sample"][0] if info["bits_per_sample"] else "?",
             "icc_bytes": info["icc_bytes"],
             "time": _dt.datetime.now().isoformat(timespec="seconds"),
         }
-        return _publish(out_dir, tagged, keep_history=keep_history, meta=meta)
+        path = _publish(out_dir, tagged, keep_history=keep_history, meta=meta)
+        _log(f"{where} -> {info['width']}x{info['height']} "
+             f"{meta['bit_depth']}-bit, {info['icc_bytes']} ICC bytes")
+        return path
+
+
+def probe() -> int:
+    """Report what Resolve would hand us, without writing to the share."""
+    dvr = _resolve_import()
+    resolve = dvr.scriptapp("Resolve")
+    if not resolve:
+        raise SystemExit("Could not attach to Resolve. Is it running?")
+    project = resolve.GetProjectManager().GetCurrentProject()
+    if not project:
+        raise SystemExit("No project open in Resolve.")
+    timeline = project.GetCurrentTimeline()
+    if not timeline:
+        raise SystemExit("No timeline open in Resolve.")
+
+    settings = project.GetSettings()
+    _log(f"Resolve {resolve.GetVersionString()}")
+    _log(f"project  {project.GetName()}")
+    _log(f"timeline {timeline.GetName()} @ {timeline.GetCurrentTimecode()}")
+    _log(
+        "resolution %sx%s, colour science %s"
+        % (
+            settings.get("timelineResolutionWidth", "?"),
+            settings.get("timelineResolutionHeight", "?"),
+            settings.get("colorScienceMode", "?"),
+        )
+    )
+    _log(
+        "timeline colour %s gamma %s, output %s"
+        % (
+            settings.get("colorSpaceTimeline", "?"),
+            settings.get("colorSpaceTimelineGamma", "?"),
+            settings.get("colorSpaceOutput", "?"),
+        )
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "probe.tif"
+        if not project.ExportCurrentFrameAsStill(str(tmp)) or not tmp.exists():
+            _log("ExportCurrentFrameAsStill failed")
+            return 1
+        raw = tiffwrite.read_tiff_info(str(tmp))
+        tagged = Path(td) / "probe-tagged.tif"
+        _ensure_tagged_tiff(tmp, tagged)
+        info = tiffwrite.read_tiff_info(str(tagged))
+        bits = info["bits_per_sample"][0] if info["bits_per_sample"] else "?"
+        _log(
+            "export: %sx%s, %s-bit, %s samples/px, compression %s, icc %d -> %d bytes"
+            % (
+                info["width"],
+                info["height"],
+                bits,
+                info["samples_per_pixel"],
+                info["compression"],
+                raw["icc_bytes"],
+                info["icc_bytes"],
+            )
+        )
+        if bits != 16:
+            _log("note: export is not 16-bit; expect 8-bit from the still export path")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -282,8 +381,11 @@ def main(argv=None) -> int:
                     help="output folder (the SMB-synced share)")
     ap.add_argument("--dry-run", action="store_true",
                     help="synthesise a test chart instead of asking Resolve")
+    ap.add_argument("--probe", action="store_true",
+                    help="report Resolve's current frame without publishing")
     ap.add_argument("--render-frame", action="store_true",
-                    help="force the 16-bit single-frame render path")
+                    help="skip the instant export and use the gallery-still route "
+                         "(same 16-bit output; a workaround if the fast path misbehaves)")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--no-history", action="store_true",
@@ -294,6 +396,8 @@ def main(argv=None) -> int:
     keep_history = not args.no_history
 
     try:
+        if args.probe:
+            return probe()
         if args.dry_run:
             path = synth_frame(out_dir, args.width, args.height, keep_history=keep_history)
         else:

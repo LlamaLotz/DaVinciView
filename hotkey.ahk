@@ -14,31 +14,27 @@ ROOT := "\\wsl.localhost\Ubuntu-24.04\home\shiva\projects\DaVinciView"
 SENDER := ROOT . "\app\send_frame.py"
 OUT := "C:\Users\Shiva\davinciview-share"
 
-F9:: {
-    ; Keep a tray tip so it is obvious something happened during a slow NR grab.
-    TrayTip("DaVinciView", "Grabbing frame…", 1)
-    cmd := 'python "' . SENDER . '" --out "' . OUT . '"'
-    rc := RunWait(A_ComSpec . ' /c ' . cmd, , "Hide")
+; Run the sender and report the outcome in the tray.
+; Hidden := true keeps the console out of the way for normal presses.
+RunSender(args, tipWorking, tipDone, Hidden := true) {
+    TrayTip("DaVinciView", tipWorking, 1)
+    cmd := 'python "' . SENDER . '" --out "' . OUT . '" ' . args
+    opts := Hidden ? "Hide" : ""
+    rc := RunWait(A_ComSpec . ' /c ' . cmd, , opts)
     if (rc = 0)
-        TrayTip("DaVinciView", "Frame published", 1)
+        TrayTip("DaVinciView", tipDone, 1)
     else
-        TrayTip("DaVinciView", "Send failed (exit " . rc . ")", 3)
+        TrayTip("DaVinciView", "Send failed (exit " . rc . ") — run from a terminal to see why", 3)
+    return rc
 }
 
-; Shift+F9 forces the slower 16-bit single-frame render path.
-+F9:: {
-    TrayTip("DaVinciView", "Rendering 16-bit frame…", 1)
-    cmd := 'python "' . SENDER . '" --out "' . OUT . '" --render-frame'
-    rc := RunWait(A_ComSpec . ' /c ' . cmd, , "Hide")
-    if (rc = 0)
-        TrayTip("DaVinciView", "16-bit frame published", 1)
-    else
-        TrayTip("DaVinciView", "Render failed (exit " . rc . ")", 3)
-}
+; F9: export the current frame with the full node tree, NR included.
+; Resolve gives us a true 16-bit 4K TIFF, which we tag with sRGB.
+F9:: RunSender("", "Exporting current frame…", "Frame published")
 
-; Ctrl+Shift+F9 publishes a dry-run test chart (no Resolve needed).
-^+F9:: {
-    cmd := 'python "' . SENDER . '" --out "' . OUT . '" --dry-run'
-    rc := RunWait(A_ComSpec . ' /c ' . cmd, , "Hide")
-    TrayTip("DaVinciView", rc = 0 ? "Test chart published" : "Test failed", 1)
-}
+; Ctrl+F9: report what Resolve would export, without publishing anything.
+; Left visible because the whole point is to read the numbers.
+^F9:: RunSender("--probe", "Probing Resolve…", "Probe finished", false)
+
+; Ctrl+Shift+F9: publish the synthetic test chart (no Resolve needed).
+^+F9:: RunSender("--dry-run", "Building test chart…", "Test chart published")

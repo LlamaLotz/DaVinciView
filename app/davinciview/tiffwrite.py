@@ -145,12 +145,11 @@ def read_tiff_info(path: str) -> dict:
     ifd = struct.unpack(e + "I", data[4:8])[0]
     count = struct.unpack(e + "H", data[ifd : ifd + 2])[0]
 
-    sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1}
     tags: dict[int, tuple[int, int, bytes]] = {}
     for i in range(count):
         off = ifd + 2 + 12 * i
         tag, typ, cnt = struct.unpack(e + "HHI", data[off : off + 8])
-        total = sizes.get(typ, 1) * cnt
+        total = _TYPE_SIZE.get(typ, 1) * cnt
         field = data[off + 8 : off + 12]
         if total <= 4:
             raw = field[:total]
@@ -159,23 +158,106 @@ def read_tiff_info(path: str) -> dict:
             raw = data[start : start + total]
         tags[tag] = (typ, cnt, raw)
 
-    def u16(tag):
-        return struct.unpack(e + "H", tags[tag][2][:2])[0]
+    def first_int(tag, default=None):
+        """Read the first value of a tag, whatever its type.
 
-    def u32(tag):
-        return struct.unpack(e + "I", tags[tag][2][:4])[0]
+        Resolve writes ImageWidth/ImageLength as SHORT while our own writer
+        uses LONG, so callers must not assume a width.
+        """
+        if tag not in tags:
+            return default
+        typ, _cnt, raw = tags[tag]
+        if typ == SHORT:
+            return struct.unpack(e + "H", raw[:2])[0]
+        if typ == LONG:
+            return struct.unpack(e + "I", raw[:4])[0]
+        if typ == BYTE:
+            return raw[0] if raw else default
+        return default
 
     bits = []
     if 258 in tags:
         typ, cnt, raw = tags[258]
-        bits = list(struct.unpack(e + "%dH" % cnt, raw[: cnt * 2]))
+        fmt = "H" if typ == SHORT else "I"
+        step = 2 if typ == SHORT else 4
+        bits = list(struct.unpack(e + "%d%s" % (cnt, fmt), raw[: cnt * step]))
 
     return {
-        "width": u32(256) if 256 in tags else 0,
-        "height": u32(257) if 257 in tags else 0,
+        "width": first_int(256, 0),
+        "height": first_int(257, 0),
         "bits_per_sample": bits,
-        "compression": u16(259) if 259 in tags else 1,
-        "photometric": u16(262) if 262 in tags else None,
+        "compression": first_int(259, 1),
+        "photometric": first_int(262),
         "icc_bytes": len(tags[34675][2]) if 34675 in tags else 0,
-        "samples_per_pixel": u16(277) if 277 in tags else None,
+        "samples_per_pixel": first_int(277),
     }
+
+
+def add_icc_tag(src: str, dst: str, icc: bytes, software: bytes = b"DaVinciView") -> int:
+    """Rewrite a TIFF with an ICC profile tag, without touching pixel data.
+
+    Resolve exports 16-bit TIFFs with no colour tag at all, so the Air would
+    have to guess how to interpret the samples. We keep the existing image
+    bytes exactly where they are (every out-of-line offset stays valid) and
+    append a fresh IFD at the end that repeats the original entries plus
+    tag 34675. The header's IFD pointer is repointed at it.
+    """
+    with open(src, "rb") as fh:
+        data = fh.read()
+    if data[:2] not in (b"II", b"MM"):
+        raise ValueError("not a TIFF file")
+    e = "<" if data[:2] == b"II" else ">"
+    if struct.unpack(e + "H", data[2:4])[0] != 42:
+        raise ValueError("not a classic TIFF")
+
+    ifd = struct.unpack(e + "I", data[4:8])[0]
+    count = struct.unpack(e + "H", data[ifd : ifd + 2])[0]
+
+    # Keep each original entry exactly as stored (tag, type, count, 4-byte field).
+    entries = []
+    for i in range(count):
+        off = ifd + 2 + 12 * i
+        tag, typ, cnt = struct.unpack(e + "HHI", data[off : off + 8])
+        if tag in (34675, 305):  # replace ICC, refresh Software
+            continue
+        entries.append((tag, typ, cnt, data[off + 8 : off + 12]))
+
+    entries.append((305, ASCII, len(software), None))
+    entries.append((34675, BYTE, len(icc), None))
+    entries.sort(key=lambda item: item[0])
+
+    new_ifd = len(data) + (len(data) & 1)          # keep it word aligned
+    blob_start = new_ifd + 2 + 12 * len(entries) + 4
+    blob_start += blob_start & 1
+
+    header = bytearray(data)
+    if len(header) & 1:
+        header += b"\x00"
+    header += b"\x00" * (new_ifd - len(header))
+
+    blobs = bytearray()
+    ifd_bytes = bytearray(struct.pack(e + "H", len(entries)))
+
+    # Software goes first so the ICC offset lands after it, both word aligned.
+    sw_offset = blob_start + len(blobs)
+    blobs += software + b"\x00"
+    if len(blobs) & 1:
+        blobs += b"\x00"
+    icc_offset = blob_start + len(blobs)
+    blobs += icc
+
+    for tag, typ, cnt, field in entries:
+        if typ == ASCII:
+            value = struct.pack(e + "I", sw_offset)
+        elif tag == 34675:
+            value = struct.pack(e + "I", icc_offset)
+        else:
+            value = field
+        ifd_bytes += struct.pack(e + "HHI", tag, typ, cnt) + value
+    ifd_bytes += struct.pack(e + "I", 0)           # no next IFD
+
+    struct.pack_into(e + "I", header, 4, new_ifd)
+    out = bytes(header) + bytes(ifd_bytes) + bytes(blobs)
+    with open(dst, "wb") as fh:
+        fh.write(out)
+    return len(out)
