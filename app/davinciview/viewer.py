@@ -84,10 +84,91 @@ PAGE = r"""<!doctype html>
     position: fixed; inset: auto 12px 12px 12px; color: #ff6b6b;
     font: 12px ui-monospace, Menlo, monospace; display: none; white-space: pre-wrap;
   }
+
+  /* Loading indicator, shown while a frame is being fetched or decoded. */
+  #loader {
+    position: fixed; inset: 0; z-index: 3;
+    display: flex; align-items: center; justify-content: center;
+    background: #000; opacity: 0; pointer-events: none;
+    transition: opacity .18s ease;
+  }
+  body.loading #loader { opacity: 1; pointer-events: auto; }
+  /* Once a frame is on screen, keep it there while the next one downloads. A
+     4K TIFF can take seconds over Tailscale, and a black flash reads as a
+     failure. The soft halo keeps the dots legible over a bright image. */
+  body.haveframe #loader {
+    background: radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,.6) 0%, rgba(0,0,0,.25) 35%, rgba(0,0,0,0) 70%);
+  }
+
+  .container {
+    --uib-size: 60px;
+    /* The page background is black, so the dots need to be light to show up. */
+    --uib-color: #8a8a8a;
+    --uib-speed: 2.6s;
+    --uib-dot-size: calc(var(--uib-size) * 0.23);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: var(--uib-size);
+    height: var(--uib-dot-size);
+    filter: url('#uib-jelly-ooze');
+  }
+
+  .dot {
+    position: absolute;
+    top: calc(50% - var(--uib-dot-size) / 2);
+    left: calc(0px - var(--uib-dot-size) / 2);
+    display: block;
+    height: var(--uib-dot-size);
+    width: var(--uib-dot-size);
+    border-radius: 50%;
+    background-color: var(--uib-color);
+    animation: stream var(--uib-speed) linear infinite both;
+    transition: background-color 0.3s ease;
+  }
+
+  .dot:nth-child(2) { animation-delay: calc(var(--uib-speed) * -0.2); }
+  .dot:nth-child(3) { animation-delay: calc(var(--uib-speed) * -0.4); }
+  .dot:nth-child(4) { animation-delay: calc(var(--uib-speed) * -0.6); }
+  .dot:nth-child(5) { animation-delay: calc(var(--uib-speed) * -0.8); }
+
+  @keyframes stream {
+    0%,
+    100% { transform: translateX(0) scale(0); }
+
+    50% { transform: translateX(calc(var(--uib-size) * 0.5)) scale(1); }
+
+    99.999% { transform: translateX(calc(var(--uib-size))) scale(0); }
+  }
 </style>
 </head>
 <body class="fit">
   <div id="stage"><img id="frame" alt="" decoding="sync"></div>
+  <div id="loader">
+    <div class="container">
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+    </div>
+  </div>
+  <svg width="0" height="0" class="svg">
+    <defs>
+      <filter id="uib-jelly-ooze">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="blur" />
+        <feColorMatrix
+          in="blur"
+          mode="matrix"
+          values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -7"
+          result="ooze"
+        />
+        <feBlend in="SourceGraphic" in2="ooze" />
+      </filter>
+    </defs>
+  </svg>
   <div id="hud"></div>
   <div id="hint">1: fit &nbsp; 2: 1:1 &nbsp; space: toggle</div>
   <div id="err"></div>
@@ -132,6 +213,13 @@ PAGE = r"""<!doctype html>
 
   function updateHud() {
     const bits = [];
+    // When the frame landed, in this machine's local time. mtime is a real Unix
+    // timestamp, so the Air shows its own clock, not the ThinkPad's.
+    if (current && current.mtime) {
+      const d = new Date(current.mtime * 1000);
+      const p = (n) => String(n).padStart(2, '0');
+      bits.push(p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+    }
     if (img.naturalWidth) bits.push(img.naturalWidth + 'x' + img.naturalHeight);
     const dpr = window.devicePixelRatio || 1;
     // A non-integer/odd dpr means the display is scaled, so 1:1 is inexact.
@@ -148,7 +236,15 @@ PAGE = r"""<!doctype html>
       bits.push('scroll to pan');
     }
     if (current && current.file) bits.push(current.file);
-    if (current && current.bit_depth) bits.push(current.bit_depth + '-bit');
+    // Report the depth of what is actually on screen. When the PNG is shown,
+    // the master is still 16-bit but the preview is not - saying "16-bit" there
+    // would claim precision the viewer is not displaying.
+    if (current && current.shown === 'png') {
+      bits.push('8-bit preview');
+      if (current.bit_depth) bits.push('(master ' + current.bit_depth + '-bit)');
+    } else if (current && current.bit_depth) {
+      bits.push(current.bit_depth + '-bit');
+    }
     if (current && current.shown) bits.push(current.shown);
     hud.textContent = bits.join('  ');
     hud.style.color = exact ? '#7a7a7a' : '#ffb84d';
@@ -157,6 +253,35 @@ PAGE = r"""<!doctype html>
   function showError(msg) {
     err.style.display = msg ? 'block' : 'none';
     err.textContent = msg || '';
+  }
+
+  // --- loading indicator ---------------------------------------------------
+  // A 4K TIFF is ~50 MB, so the wait is visible and needs feedback. The loader
+  // is held for a minimum time so a fast local PNG does not flash on and off.
+  let loadingSince = 0;
+  let hideTimer = null;
+  // Remember frames that failed to decode in both formats so a broken file does
+  // not make the loader flash on every poll.
+  let failedKey = '';
+  const MIN_SHOW_MS = 450;
+
+  function beginLoading() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (!document.body.classList.contains('loading')) {
+      loadingSince = Date.now();
+      document.body.classList.add('loading');
+    }
+  }
+
+  function endLoading() {
+    if (!document.body.classList.contains('loading')) return;
+    const shown = Date.now() - loadingSince;
+    const wait = Math.max(0, MIN_SHOW_MS - shown);
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      document.body.classList.remove('loading');
+      hideTimer = null;
+    }, wait);
   }
 
   function paint(info) {
@@ -170,6 +295,10 @@ PAGE = r"""<!doctype html>
 
     const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
     const url = '/frame/' + encodeURIComponent(file) + '?v=' + v;
+    // Include the timestamp so a *new* frame is retried even if the previous
+    // one failed to decode.
+    const frameKey = file + '@' + v;
+    if (failedKey === frameKey) return;
     if (current && current.file === file && current.mtime === info.mtime
         && img.dataset.url === url) {
       return;
@@ -177,10 +306,13 @@ PAGE = r"""<!doctype html>
     current = Object.assign({}, info, { file: file, shown: wantPng ? 'png' : 'tif' });
     img.dataset.url = url;
     img.dataset.fallback = '';
+    beginLoading();
     img.onload = () => {
+      document.body.classList.add('haveframe');
       if (mode === 'actual') sizeActual(); else clearSizing();
       updateHud();
       showError('');
+      endLoading();
     };
     img.onerror = () => {
       // Last resort: if the preferred file will not decode, try the other one.
@@ -200,7 +332,10 @@ PAGE = r"""<!doctype html>
         img.src = img.dataset.url;
         return;
       }
+      // Both formats failed: stop retrying this frame on every poll.
+      failedKey = frameKey;
       showError('could not render ' + file);
+      endLoading();
     };
     img.src = url;
   }
@@ -212,6 +347,7 @@ PAGE = r"""<!doctype html>
       paint(await r.json());
     } catch (e) {
       showError('viewer offline: ' + e.message);
+      endLoading();
     }
   }
 

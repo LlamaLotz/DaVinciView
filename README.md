@@ -40,6 +40,50 @@ they are already up does nothing. To stop it starting at login, delete
 
 History keeps up to 30 frames but stops at 1 GB, so the share prunes itself.
 
+## If F9 does nothing
+
+A dead hotkey listener is completely silent, so check the tray icon first. It
+looks like a small **H**; right-clicking it gives *Publish current frame*,
+*Show last log* and *Reload hotkeys*. If the icon is missing, the script is not
+running.
+
+Everything the listener and viewer report is appended to:
+
+```text
+C:\Users\Shiva\AppData\Local\DaVinciView\start-all.log   ; login and startup
+C:\Users\Shiva\davinciview-share\sender.log              ; the last F9 press
+```
+
+`sender.log` is rewritten on every press, so it always describes the most recent
+attempt, including Resolve's own error text. The tray menu's **Show last log**
+opens it.
+
+To restart everything by hand:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Shiva\AppData\Local\DaVinciView\start-boot.ps1"
+```
+
+Hotkeys inside the listener: **F9** publish, **Ctrl+F9** probe Resolve,
+**Ctrl+Alt+F9** publish a test chart, **Ctrl+Alt+R** reload the script,
+**Ctrl+Alt+Q** quit.
+
+### Why there is a local boot shim
+
+The real launcher and the AutoHotkey script both live on the WSL filesystem.
+At login WSL is usually still starting, so PowerShell cannot read files from
+`\\wsl.localhost\...` and AutoHotkey cannot parse its script. The results were
+silent failures: the viewer came up, the hotkeys did not.
+
+So Startup now runs `C:\Users\Shiva\AppData\Local\DaVinciView\start-boot.ps1`,
+which is on the local disk. It wakes the distro, waits up to two minutes for the
+share, then hands over to `start-all.ps1` on the share. The launcher copies
+`hotkey.ahk` to `%LOCALAPPDATA%\DaVinciView\` and syntax-checks it before
+starting it, so a broken script is reported instead of failing quietly.
+
+Only the hotkey script needs to be local. It still calls the sender on the
+share, and by that point WSL is up.
+
 ## Quick start (dry run, no Resolve)
 
 ```bat
