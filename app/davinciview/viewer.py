@@ -388,7 +388,7 @@ PAGE = r"""<!doctype html>
   });
   addEventListener('resize', () => { if (mode === 'actual') sizeActual(); updateHud(); });
 
-  if (params.get('hud') === '1') document.body.classList.add('showhud');
+  if (params.get('hud') !== '0') document.body.classList.add('showhud');
   applyMode();
   poll();
   setInterval(poll, interval);

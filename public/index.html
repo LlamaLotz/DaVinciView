@@ -207,11 +207,13 @@
     if (mode === 'actual' && img.getBoundingClientRect().width > window.innerWidth + 1) {
       bits.push('scroll to pan');
     }
-    if (current && current.timecode) bits.push(current.timecode);
-    // The public page always shows the 8-bit PNG; say so rather than implying
-    // the 16-bit master is what is on screen.
+    // Mirror the LAN viewer's fields as closely as the public data allows. The
+    // manifest carries the same sender metadata, so the only honest difference
+    // is which file is on screen: always the PNG here.
+    if (current && current.file) bits.push(current.file.replace(/\.tif$/, '.png'));
     bits.push('8-bit preview');
     if (current && current.bit_depth) bits.push('(master ' + current.bit_depth + '-bit)');
+    if (current && current.timecode) bits.push(current.timecode);
     hud.textContent = bits.join('  ');
     hud.style.color = exact ? '#7a7a7a' : '#ffb84d';
   }
@@ -251,16 +253,12 @@
       return;
     }
 
-    // The stored object is overwritten in place, so storage stays flat at about
-    // one frame rather than accumulating one object per press. The ?v= is kept
-    // for the browser's own HTTP cache, but do not rely on it for freshness:
-    // Blob's CDN ignores the query string when keying its cache (measured —
-    // distinct values all returned HIT with an identical Age). Freshness comes
-    // from the one-minute cache lifetime the sender sets on the upload.
-    const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
-    const url = info.png_url + '?v=' + v;
-    if (current && current.png_url === info.png_url && current.mtime === info.mtime
-        && img.dataset.url === url) {
+    // Each publish uploads the image under a new pathname, so png_url itself
+    // identifies the frame exactly. No cache-busting is needed or wanted: a URL
+    // the CDN has never seen is fetched from the object, which is what removes
+    // the "press F9, then reload to see it" behaviour.
+    const url = info.png_url;
+    if (current && current.png_url === info.png_url && img.dataset.url === url) {
       return;
     }
     current = info;
@@ -312,7 +310,7 @@
   });
   addEventListener('resize', () => { if (mode === 'actual') sizeActual(); updateHud(); });
 
-  if (params.get('hud') === '1') document.body.classList.add('showhud');
+  if (params.get('hud') !== '0') document.body.classList.add('showhud');
   applyMode();
   poll();
   setInterval(poll, interval);

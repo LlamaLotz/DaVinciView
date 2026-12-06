@@ -27,18 +27,24 @@ there is no server-side route to keep in sync, and therefore nothing to get
 wrong. If the store is ever recreated, one constant in `public/index.html` and
 the rewrite-free `vercel.json` are all that change.
 
-The upload goes straight to Blob, never through a Function. Both objects use
-fixed pathnames (`latest.png`, `latest.json`), so storage stays flat at about one
-frame instead of growing with every press.
+The upload goes straight to Blob, never through a Function.
 
-**Freshness is bounded by the upload, not by the URL.** I originally assumed the
-`?v=<mtime>` query string would bust the CDN cache. It does not: measured against
-the live store, distinct query strings all returned `HIT` with an identical
-`Age`, so Blob keys its cache on the pathname alone. That mattered because Blob's
-default lifetime is 30 days, which would have pinned an old frame on screen for a
-month. Both objects are therefore uploaded with `x-cache-control-max-age: 60`,
-and `blob.py` asserts it. The query string is still worth keeping for the
-browser's own HTTP cache, but it is not what makes a new frame appear.
+**The image gets a new filename on every press.** Blob's CDN keys its cache on
+the pathname and ignores the query string (measured: distinct `?v=` values all
+returned `HIT` with an identical `Age`). With a fixed `latest.png`, a freshly
+uploaded frame could still be served as the previous one, so the page showed a
+manifest newer than the picture it displayed — which is exactly why a new frame
+used to need a manual refresh. Now each press uploads `latest-<epoch-ms>.png`, a
+URL no cache has seen, so the first request is a direct hit on the real object.
+
+Older frame images are pruned after each publish (keeping the four most recent),
+so unique names do not accumulate storage.
+
+**The manifest still has a 60-second floor.** Blob rewrites any smaller
+`x-cache-control-max-age` to 60 — verified by requesting 0, 1 and 30 and getting
+`max-age=60` back each time. So the public page can lag a new frame by up to a
+minute, while the LAN viewer updates in about a second. That is a Vercel limit,
+not a bug, and the page updates by itself; it does not need a reload.
 
 ## Cost
 
