@@ -1,0 +1,61 @@
+Here's the consolidated plan. The ThinkPad does everything heavy, including NR, and the Air is a color-managed screen that shows finished frames. Nothing runs in Resolve on the Air, so its speed and macOS version no longer matter.
+
+## 1. One-time setup
+
+**Color settings (ThinkPad)**
+- Use a color-managed project with the timeline output set to **Rec.709 Gamma 2.2** if you deliver to web or YouTube. Use 2.4 only if you deliver for TV.
+- Put the LG in its sRGB mode (gaming features off, brightness around 100-120 nits).
+- With 2.2, the stills can be tagged with the standard **sRGB** profile, which macOS already has. With 2.4 you'd need a custom ICC profile, which is extra work. sRGB's curve isn't exactly a pure 2.2, so the test ramp in step 4 will show any small shadow difference.
+
+**The Air**
+- Turn off True Tone, Night Shift, and auto-brightness, and fix the brightness level. Leave the display profile at its default.
+
+**Transport**
+- Use **Syncthing** (or an SMB share) between the ThinkPad and the Air. Both are on Wi-Fi, which is fine for one frame at a time.
+- A 16-bit 4K TIFF is about 50 MB, so expect a few seconds over Wi-Fi. If that feels slow, switch to 16-bit PNG (smaller) or 8-bit.
+- The Air's panel is 8-bit, so the extra bit depth doesn't show on it. It only matters if you keep the stills.
+
+## 2. The sender (ThinkPad)
+
+- A small Python script uses Resolve's scripting API. Turn on external scripting in Resolve (Preferences > System > General, set to Local).
+- It exports the current frame with the full node tree, **NR included**, as a TIFF or PNG into the synced folder, with an incrementing filename plus a `latest` copy.
+- Triggered **on demand** by a hotkey (AutoHotkey runs the script when you press F9, for example). I don't suggest a timer, because it would queue up NR renders you don't need.
+- It then adds the sRGB profile tag with Pillow or ImageMagick if Resolve doesn't embed one.
+- I'm not certain of the exact export call names, but I believe there's one for exporting the current frame as a still and a gallery route (grab the still, then export it). The script will try one and fall back to the other, and I'll check them against Resolve's scripting README.
+
+## 3. The viewer (Air)
+
+- A tiny Python web server serves the synced folder, and a single page in **Safari** polls for the newest frame. Safari color-manages tagged images, so macOS does the conversion to the display's profile.
+- Black background, no UI.
+- A toggle for fit-to-screen and **true 1:1 pixels**. On a Retina screen that means dividing the image size by the device pixel ratio, which the page handles.
+- Optional: keep the previous frame on the left for A/B comparison.
+
+## 4. Validate once before trusting it
+
+1. Make a test frame with a grey ramp, a saturated color set, and a skin-tone patch.
+2. Grab it through the pipeline and compare against the LG.
+3. If shadows look lifted or crushed on the Air, the gamma or tag is wrong, and that's the first thing to fix.
+4. Compare skin and saturation too. The Air's screen is P3, but sRGB-tagged content should map correctly.
+
+## 5. Daily workflow
+
+1. Edit on the ThinkPad with proxies.
+2. Grade on the LG, then hit the hotkey at decision points to check on the Air. Each grab takes as long as NR takes on one frame, probably several seconds to a minute on Iris Xe.
+3. To cut the wait, set render cache to User and cache the NR node (I'm not sure a still grab reuses it, so time it), and check Resolve is using the Iris Xe, not CPU.
+4. For motion, grain, and temporal NR, render a short ProRes LT clip and play it on the Air in QuickTime or IINA. Verify the colors against your stills first, because QuickTime can interpret Rec.709 tags differently.
+5. Render finals with NR on a machine that can export ProRes. Test a 10-second ProRes export from the ThinkPad before relying on it.
+
+## 6. Limits to accept
+
+- Stills only, with a few seconds of delay.
+- The Air's 8-bit panel can't show banding, so check gradients in a rendered export on a phone and TV.
+- The LG is still uncalibrated, so the Air is your better reference until you get a colorimeter.
+- A single still can't show temporal NR artifacts like flicker or smearing.
+
+## 7. Spend order if you spend anything
+
+1. Colorimeter (new, used, or borrowed).
+2. External NVMe SSD for footage.
+3. Eventually, the M1 Pro, which replaces this whole workaround.
+
+I can write the sender script, the Air viewer page and server, and the Syncthing and AutoHotkey setup now. The only things I'd flag as untested are the Resolve export call names, so the script will include a fallback and print a clear error if both fail. Do you want me to write them?

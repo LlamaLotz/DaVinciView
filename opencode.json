@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "nexus": {
+        "type": "local",
+        "command": ["node", "nexus-mcp.mjs"],
+        "protocol": "legacy",
+        "codemode": false,
+        "environment": {
+          "NEXUS_ORCHESTRATOR_URL": "http://127.0.0.1:7400"
+        }
+      }
+    }
+  }
+}

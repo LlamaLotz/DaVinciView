@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local frame output (never commit stills)
+shared/
+*.tif
+*.tiff
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
