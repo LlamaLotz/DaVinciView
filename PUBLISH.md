@@ -29,8 +29,16 @@ the rewrite-free `vercel.json` are all that change.
 
 The upload goes straight to Blob, never through a Function. Both objects use
 fixed pathnames (`latest.png`, `latest.json`), so storage stays flat at about one
-frame instead of growing with every press. The page appends `?v=<mtime>`, and a
-query string is part of the CDN cache key, so a new frame is fetched fresh.
+frame instead of growing with every press.
+
+**Freshness is bounded by the upload, not by the URL.** I originally assumed the
+`?v=<mtime>` query string would bust the CDN cache. It does not: measured against
+the live store, distinct query strings all returned `HIT` with an identical
+`Age`, so Blob keys its cache on the pathname alone. That mattered because Blob's
+default lifetime is 30 days, which would have pinned an old frame on screen for a
+month. Both objects are therefore uploaded with `x-cache-control-max-age: 60`,
+and `blob.py` asserts it. The query string is still worth keeping for the
+browser's own HTTP cache, but it is not what makes a new frame appear.
 
 ## Cost
 

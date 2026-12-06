@@ -39,6 +39,15 @@ DEFAULT_API = "https://vercel.com/api/blob/"
 # repeat polls inside that window hit the CDN cache instead of the store.
 MANIFEST_MAX_AGE = 60
 
+# The image needs the same treatment, and this is not cosmetic. Blob's default is
+# a 30-day cache, and its CDN treats ?v=... as irrelevant to the cache key
+# (verified: distinct query strings all came back HIT with the same Age). So with
+# the default, a page could keep showing the previous frame for a month no matter
+# what cache-buster the browser sent. One minute at the edge means a new frame
+# appears within about a minute, while the bytes still sit on Blob's CDN rather
+# than being re-read from storage on every poll.
+PNG_MAX_AGE = 60
+
 
 def _log(msg: str) -> None:
     print(f"[davinciview] {msg}", file=sys.stderr)
@@ -134,7 +143,8 @@ def publish(png_path: Path, manifest: dict, *, cfg: dict | None = None) -> dict:
     png_name = cfg.get("png_name") or "latest.png"
 
     data = png_path.read_bytes()
-    image = put(png_name, data, content_type="image/png", cfg=cfg)
+    image = put(png_name, data, content_type="image/png", cfg=cfg,
+                max_age=PNG_MAX_AGE)
 
     # Only advertise lengths the page can trust; the manifest is small and is
     # rewritten every time, so it gets the minimum cache lifetime.

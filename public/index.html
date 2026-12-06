@@ -251,9 +251,12 @@
       return;
     }
 
-    // The query string is both a cache-buster and part of the CDN cache key, so
-    // a new frame is fetched fresh while the stored object is overwritten in
-    // place rather than accumulating one object per press.
+    // The stored object is overwritten in place, so storage stays flat at about
+    // one frame rather than accumulating one object per press. The ?v= is kept
+    // for the browser's own HTTP cache, but do not rely on it for freshness:
+    // Blob's CDN ignores the query string when keying its cache (measured —
+    // distinct values all returned HIT with an identical Age). Freshness comes
+    // from the one-minute cache lifetime the sender sets on the upload.
     const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
     const url = info.png_url + '?v=' + v;
     if (current && current.png_url === info.png_url && current.mtime === info.mtime
@@ -279,11 +282,9 @@
 
   async function poll() {
     try {
-      // A fresh query string on every poll: the manifest is cached for 60s at
-      // the CDN edge, and a query string is part of the cache key, so this is
-      // what makes a new frame appear promptly. It also lets the fetch be a
-      // simple GET with no cache mode negotiation, which is the shape Blob's
-      // CORS handles without a preflight.
+      // A fresh query string on every poll, so the browser's own HTTP cache
+      // does not hand back an old manifest. It does not affect Blob's edge
+      // cache; the one-minute upload lifetime is what bounds staleness there.
       const url = MANIFEST + '?t=' + Date.now();
       const r = await fetch(url);
       if (!r.ok) throw new Error('HTTP ' + r.status);
