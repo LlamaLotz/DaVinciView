@@ -13,5 +13,7 @@ start "" "%AHK%" "%~dp0hotkey.ahk"
 echo DaVinciView hotkeys started:
 echo   F9            export the current frame and publish it
 echo   Ctrl+F9       probe Resolve without publishing
-echo   Ctrl+Shift+F9 publish the test chart
+echo   Ctrl+Alt+F9   publish the test chart
+echo   Ctrl+Alt+Q    pause / resume
+echo   Ctrl+Alt+R    reload
 endlocal

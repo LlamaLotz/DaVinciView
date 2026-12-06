@@ -188,6 +188,17 @@ PAGE = r"""<!doctype html>
 
   let mode = params.get('mode') === 'actual' ? 'actual' : 'fit';
   let current = null;
+  // The frame on screen and the frame being downloaded are separate. Preloading
+  // off-screen keeps the previous frame visible while the next one is in flight,
+  // instead of blanking the <img> the moment its src changes.
+  let pending = null;
+
+  // The visible <img> only changes after a new frame has decoded, so refresh the
+  // size-dependent HUD bits when it does.
+  img.onload = () => {
+    if (mode === 'actual') sizeActual(); else clearSizing();
+    updateHud();
+  };
 
   function applyMode() {
     document.body.classList.toggle('fit', mode === 'fit');
@@ -280,10 +291,11 @@ PAGE = r"""<!doctype html>
   // is held for a minimum time so a fast local PNG does not flash on and off.
   let loadingSince = 0;
   let hideTimer = null;
-  // Remember frames that failed to decode in both formats so a broken file does
-  // not make the loader flash on every poll.
-  let failedKey = '';
-  const MIN_SHOW_MS = 450;
+  // Remember a frame that failed to decode in both formats so a broken file does
+  // not make the loader flash on every poll. Keyed on the timestamp rather than
+  // the filename, because a fallback attempt uses a different file.
+  let failedMtime = '';
+  const MIN_SHOW_MS = 700;
 
   function beginLoading() {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
@@ -313,51 +325,65 @@ PAGE = r"""<!doctype html>
     const file = wantPng ? info.png : info.file;
     if (!file) return;
 
+    // Same frame already on screen, in whichever format was actually shown: a
+    // fallback may differ from the preferred file, and must not be retried.
+    if (current && String(current.mtime) === String(info.mtime)) return;
+    if (failedMtime === String(info.mtime)) return;
+    if (pending && pending.dataset.frameMtime === String(info.mtime)) return;
+
+    beginLoading();
+    loadFrame(info, file, wantPng ? 'png' : 'tif', false, file);
+  }
+
+  // Download into a detached Image and swap only once it has decoded. Assigning
+  // img.src straight away makes the visible <img> blank itself for the length of
+  // the fetch - over Tailscale a 50 MB TIFF makes that a long black gap. Here the
+  // current frame stays on screen, the loader sits over it, and the swap is
+  // instant because the bytes are already decoded and cached.
+  function loadFrame(info, file, shown, isFallback, preferred) {
     const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
     const url = '/frame/' + encodeURIComponent(file) + '?v=' + v;
-    // Include the timestamp so a *new* frame is retried even if the previous
-    // one failed to decode.
-    const frameKey = file + '@' + v;
-    if (failedKey === frameKey) return;
-    if (current && current.file === file && current.mtime === info.mtime
-        && img.dataset.url === url) {
-      return;
-    }
-    current = Object.assign({}, info, { file: file, shown: wantPng ? 'png' : 'tif' });
-    img.dataset.url = url;
-    img.dataset.fallback = '';
-    beginLoading();
-    img.onload = () => {
+
+    if (pending) { pending.onload = pending.onerror = null; pending = null; }
+
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.dataset.frameMtime = String(info.mtime);
+    pending = pre;
+
+    pre.onload = async () => {
+      if (pending !== pre) return;
+      try { await pre.decode(); } catch (e) { /* decode is best-effort */ }
+      if (pending !== pre) return;
+      pending = null;
+
+      img.dataset.url = url;
+      img.dataset.fallback = isFallback ? '1' : '';
+      img.src = url;
+      current = Object.assign({}, info, { file: file, shown: shown });
       document.body.classList.add('haveframe');
       if (mode === 'actual') sizeActual(); else clearSizing();
       updateHud();
       showError('');
       endLoading();
     };
-    img.onerror = () => {
+    pre.onerror = () => {
+      if (pending !== pre) return;
+      pending = null;
       // Last resort: if the preferred file will not decode, try the other one.
-      if (!img.dataset.fallback && info.png && file !== info.png) {
-        img.dataset.fallback = '1';
-        img.dataset.url = '/frame/' + encodeURIComponent(info.png) + '?v=' + v;
-        current.file = info.png;
-        current.shown = 'png';
-        img.src = img.dataset.url;
-        return;
-      }
-      if (!img.dataset.fallback && file !== info.file) {
-        img.dataset.fallback = '1';
-        img.dataset.url = '/frame/' + encodeURIComponent(info.file) + '?v=' + v;
-        current.file = info.file;
-        current.shown = 'tif';
-        img.src = img.dataset.url;
-        return;
+      if (!isFallback) {
+        const alt = file === info.png ? info.file : info.png;
+        if (alt && alt !== file) {
+          loadFrame(info, alt, alt === info.png ? 'png' : 'tif', true, preferred);
+          return;
+        }
       }
       // Both formats failed: stop retrying this frame on every poll.
-      failedKey = frameKey;
-      showError('could not render ' + file);
+      failedMtime = String(info.mtime);
+      showError('could not render ' + preferred);
       endLoading();
     };
-    img.src = url;
+    pre.src = url;
   }
 
   async function poll() {

@@ -43,6 +43,15 @@
     position: fixed; inset: auto 12px 12px 12px; color: #ff6b6b;
     font: 12px ui-monospace, Menlo, monospace; display: none; white-space: pre-wrap;
   }
+  /* Shown when the manifest has not advanced for a while. Blob will not cache
+     the manifest for less than 60 s, so a press can legitimately take a minute
+     to appear; this says "still waiting" instead of looking frozen. */
+  #note {
+    position: fixed; left: 0; right: 0; bottom: 44px; z-index: 2;
+    text-align: center; font: 12px ui-monospace, Menlo, monospace;
+    color: #6f6f6f; opacity: 0; transition: opacity .3s; pointer-events: none;
+  }
+  body.stalled #note { opacity: 1; }
 
   /* Loading indicator, shown while a frame is being fetched or decoded. */
   #loader {
@@ -128,6 +137,7 @@
   </svg>
   <div id="hud"></div>
   <div id="hint">1: fit &nbsp; 2: 1:1 &nbsp; space: toggle</div>
+  <div id="note">waiting for the ThinkPad&hellip;</div>
   <div id="err"></div>
 
 <script>
@@ -149,6 +159,19 @@
 
   let mode = params.get('mode') === 'actual' ? 'actual' : 'fit';
   let current = null;
+  // The frame on screen and the frame being downloaded are separate. Preloading
+  // off-screen is what keeps the previous frame visible while the next one is in
+  // flight, instead of blanking the <img> the moment its src changes.
+  let pending = null;
+  let pendingUrl = null;
+  let failedUrl = null;
+
+  // The visible <img> only changes after a new frame has decoded, so refresh the
+  // size-dependent HUD bits when it does.
+  img.onload = () => {
+    if (mode === 'actual') sizeActual(); else clearSizing();
+    updateHud();
+  };
 
   function applyMode() {
     document.body.classList.toggle('fit', mode === 'fit');
@@ -224,9 +247,13 @@
   }
 
   // --- loading indicator ---------------------------------------------------
+  // Two different waits, handled apart:
+  //   * a frame is downloading -> the jelly-ooze loader, over the previous frame
+  //   * the manifest itself is stale -> a quiet note, because Blob's CDN caches
+  //     it for a minute at minimum and there is nothing to download yet
   let loadingSince = 0;
   let hideTimer = null;
-  const MIN_SHOW_MS = 450;
+  const MIN_SHOW_MS = 700;
 
   function beginLoading() {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
@@ -247,6 +274,17 @@
     }, wait);
   }
 
+  // How long the manifest may go without producing a new frame before we admit
+  // we are waiting. Blob will not cache the manifest for less than 60 s, so
+  // anything below that would fire during normal, healthy operation.
+  const STALL_MS = 90000;
+  let lastChange = Date.now();
+
+  function checkStalled() {
+    if (Date.now() - lastChange > STALL_MS) document.body.classList.add('stalled');
+    else document.body.classList.remove('stalled');
+  }
+
   function paint(info) {
     if (!info || !info.png_url) {
       showError('waiting for the first frame — press F9 on the ThinkPad');
@@ -258,24 +296,58 @@
     // the CDN has never seen is fetched from the object, which is what removes
     // the "press F9, then reload to see it" behaviour.
     const url = info.png_url;
-    if (current && current.png_url === info.png_url && img.dataset.url === url) {
-      return;
+    if (current && current.png_url === url) return;
+    if (pendingUrl === url) return;
+    if (failedUrl === url) return;
+    loadFrame(info, url);
+  }
+
+  // Download into a detached Image and swap only once it has decoded. Assigning
+  // img.src straight away makes the current <img> blank itself for the length of
+  // the fetch, which is what turned the loader into a black flash between frames.
+  // Here the previous frame stays on screen, the loader sits over it, and the
+  // swap itself is instant because the bytes are already decoded and cached.
+  function loadFrame(info, url) {
+    if (pending) {
+      // A newer frame supersedes one that is still downloading.
+      pending.onload = pending.onerror = null;
+      pending = null;
     }
-    current = info;
-    img.dataset.url = url;
+    pendingUrl = url;
     beginLoading();
-    img.onload = () => {
+
+    const pre = new Image();
+    pre.decoding = 'async';
+    pending = pre;
+    pre.onload = async () => {
+      if (pending !== pre) return;
+      // decode() resolves when the bitmap is ready to paint, so the swap below
+      // never shows a half-decoded frame.
+      try { await pre.decode(); } catch (e) { /* decode is best-effort */ }
+      if (pending !== pre) return;
+      pending = null;
+      pendingUrl = null;
+
+      img.src = url;
+      img.dataset.url = url;
+      current = info;
+      lastChange = Date.now();
+      document.body.classList.remove('stalled');
       document.body.classList.add('haveframe');
       if (mode === 'actual') sizeActual(); else clearSizing();
       updateHud();
       showError('');
       endLoading();
     };
-    img.onerror = () => {
-      showError('could not load ' + info.png_url);
+    pre.onerror = () => {
+      if (pending !== pre) return;
+      pending = null;
+      pendingUrl = null;
+      failedUrl = url;
+      showError('could not load ' + url);
       endLoading();
     };
-    img.src = url;
+    pre.src = url;
   }
 
   async function poll() {
@@ -291,6 +363,7 @@
       showError('viewer offline: ' + e.message);
       endLoading();
     }
+    checkStalled();
   }
 
   function setMode(m) {

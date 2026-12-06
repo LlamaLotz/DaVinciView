@@ -11,7 +11,7 @@
 ; BOM-less script using the system codepage, so plain ASCII always parses.
 ;
 ; If nothing happens on F9, the script is not running - look for the tray icon.
-; Ctrl+Alt+R reloads it, Ctrl+Alt+Q exits it deliberately.
+; Ctrl+Alt+R reloads it, Ctrl+Alt+Q pauses or resumes it.
 
 #Requires AutoHotkey v2.0
 #SingleInstance Force
@@ -20,21 +20,31 @@ ROOT := "\\wsl.localhost\Ubuntu-24.04\home\shiva\projects\DaVinciView"
 SENDER := ROOT . "\app\send_frame.py"
 OUT := "C:\Users\Shiva\davinciview-share"
 SENDER_LOG := OUT . "\sender.log"
-; The watchdog (watch-hotkey.ps1) restarts this script within about a minute if
-; the process disappears. This flag is how a deliberate quit stays quit.
-DISABLED_FLAG := A_AppData . "\DaVinciView\hotkey.disabled"
+
+; Everything below lives on the local disk, never the WSL share: Ctrl+Alt+Q has
+; to work at any moment, including while the distro is asleep.
+;
+; A_LocalAppData, not A_AppData. The flag used to be written to Roaming while
+; watch-hotkey.ps1 read Local, so a quit was never honoured and the watchdog
+; resurrected the listener about a minute later.
+STATE_DIR := A_LocalAppData . "\DaVinciView"
+PAUSED_FLAG := STATE_DIR . "\hotkey.paused"
+DISABLED_FLAG := STATE_DIR . "\hotkey.disabled"
 
 ; A tray icon is the only way to tell at a glance whether the hotkeys are live.
 ; Without one, a dead listener is completely silent, which is exactly how F9
 ; came to look like it "just did not work".
 A_IconTip := "DaVinciView - F9 publishes the current frame"
 
+MENU_TOGGLE := "Pause / resume hotkeys`tCtrl+Alt+Q"
+MENU_STATUS := "Status: running"
+
 ; Replace the log at the start of every press, so it only ever describes the
 ; most recent attempt.
 ResetLog(text) {
     global SENDER_LOG
     try {
-        FileDelete(SENDER_LOG)
+        try FileDelete(SENDER_LOG)
         FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") . "  " . text . "`n", SENDER_LOG)
     }
 }
@@ -44,6 +54,58 @@ AppendLog(text) {
     try {
         FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") . "  " . text . "`n", SENDER_LOG)
     }
+}
+
+; Paused state is persisted so that a Reload (Ctrl+Alt+R) or a watchdog restart
+; cannot quietly undo a deliberate pause. Pausing must survive a crash, the same
+; way quitting does.
+IsPaused() {
+    global PAUSED_FLAG
+    return FileExist(PAUSED_FLAG) ? true : false
+}
+
+; Show the state in the tray tooltip, as a checked menu item, and in the menu's
+; status line. A checkmark is used rather than renaming the item: Menu.Rename
+; was unreliable here, and a stable label is easier to read anyway.
+RefreshState() {
+    global A_IconTip, MENU_TOGGLE, MENU_STATUS
+    paused := IsPaused()
+
+    ; Suspend leaves the #SuspendExempt hotkeys (Ctrl+Alt+Q) alive, so a paused
+    ; listener can always be resumed with the same key that paused it.
+    Suspend(paused)
+
+    A_IconTip := paused
+        ? "DaVinciView - PAUSED (Ctrl+Alt+Q resumes)"
+        : "DaVinciView - F9 publishes the current frame"
+
+    try {
+        if paused
+            A_TrayMenu.Check(MENU_TOGGLE)
+        else
+            A_TrayMenu.Uncheck(MENU_TOGGLE)
+    }
+    try {
+        A_TrayMenu.Rename(MENU_STATUS,
+            paused ? "Status: PAUSED - F9 does nothing" : "Status: running - F9 publishes")
+        MENU_STATUS := paused
+            ? "Status: PAUSED - F9 does nothing"
+            : "Status: running - F9 publishes"
+    }
+}
+
+; Ctrl+Alt+Q: flip between publishing and paused. Nothing exits, so the key
+; always works in both directions - which is what a start/stop toggle needs.
+TogglePause(*) {
+    global PAUSED_FLAG
+    if IsPaused() {
+        try FileDelete(PAUSED_FLAG)
+        TrayTip("Hotkeys resumed - F9 works again", "DaVinciView", 1)
+    } else {
+        try FileOpen(PAUSED_FLAG, "w").Close()
+        TrayTip("Hotkeys paused - Ctrl+Alt+Q resumes", "DaVinciView", 1)
+    }
+    RefreshState()
 }
 
 ; Run the sender and report the outcome in the tray.
@@ -98,11 +160,13 @@ ShowLog(*) {
         MsgBox("No log yet. Press F9 once.", "DaVinciView")
 }
 
-; Leaving a flag behind is what stops the watchdog from restarting a listener you
-; closed on purpose. Run start-all.ps1 (or delete the flag) to come back.
+; A real exit, not a pause. The flag stops the watchdog from restarting a
+; listener that was closed on purpose; run start-all.ps1 to come back.
+; A pause is forgotten on exit: starting again should mean "working again".
 QuitNow(*) {
-    global DISABLED_FLAG
-    try FileAppend("", DISABLED_FLAG)
+    global DISABLED_FLAG, PAUSED_FLAG
+    try FileOpen(DISABLED_FLAG, "w").Close()
+    try FileDelete(PAUSED_FLAG)
     ExitApp()
 }
 
@@ -115,9 +179,15 @@ trayMenu.Add("Show last log", ShowLog)
 trayMenu.Add("Open share folder", OpenShare)
 trayMenu.Add()
 trayMenu.Add("Reload hotkeys`tCtrl+Alt+R", (*) => Reload())
+trayMenu.Add(MENU_STATUS, (*) => 0)
+trayMenu.Add(MENU_TOGGLE, TogglePause)
+trayMenu.Add()
 trayMenu.Add("Exit", QuitNow)
 
-AppendLog("started; ROOT=" . ROOT)
+; Re-apply a pause that was in effect before a reload or a watchdog restart.
+RefreshState()
+
+AppendLog("started; ROOT=" . ROOT . (IsPaused() ? " (paused)" : ""))
 
 ; F9: export the current frame with the full node tree, NR included.
 ; Resolve gives us a true 16-bit 4K TIFF, which we tag with sRGB.
@@ -136,6 +206,8 @@ F9:: RunSender("", "Exporting current frame...", "Frame published")
 ; resident silently.
 ^!R:: Reload()
 
-; Ctrl+Alt+Q: quit on purpose. Leaves the disabled flag so the watchdog does not
-; immediately undo it; run start-all.ps1 to bring the listener back.
-^!Q:: QuitNow()
+; Ctrl+Alt+Q: pause / resume the publishing hotkeys. Exempt from Suspend on
+; purpose, so the toggle is reachable while paused.
+#SuspendExempt
+^!Q:: TogglePause()
+#SuspendExempt false

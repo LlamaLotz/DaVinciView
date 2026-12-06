@@ -52,9 +52,14 @@ so the listener is now self-healing: a scheduled task (**DaVinciView watch**) ru
 `watch-hotkey.ps1` every minute and restarts it if the process is gone. The
 restart is recorded in `start-all.log` as `[watch] ... restarted`.
 
-Because of that, **Ctrl+Alt+Q** (and the tray menu's *Exit*) writes
+Because of that, the tray menu's *Exit* writes
 `%LOCALAPPDATA%\DaVinciView\hotkey.disabled` first, so quitting stays quit. Run
 `start-all.ps1` again to clear the flag and come back.
+
+`Ctrl+Alt+Q` does **not** exit any more: it pauses the listener in place and the
+process stays alive, so the same key can resume it. The pause lives in
+`hotkey.paused` next to the quit flag and is re-applied after a reload or a
+watchdog restart.
 
 Everything the listener and viewer report is appended to:
 
@@ -75,7 +80,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Shiva\AppData\Loca
 
 Hotkeys inside the listener: **F9** publish, **Ctrl+F9** probe Resolve,
 **Ctrl+Alt+F9** publish a test chart, **Ctrl+Alt+R** reload the script,
-**Ctrl+Alt+Q** quit.
+**Ctrl+Alt+Q** pause / resume.
+
+`Ctrl+Alt+Q` is a **toggle**, not a stop: press it once and F9 stops working (the
+tray shows *PAUSED*), press it again and it works again. Nothing closes, so the
+same key turns it back on. The paused state is written to
+`%LOCALAPPDATA%\DaVinciView\hotkey.paused`, so a reload or a watchdog restart
+comes back still paused. Run `start-all.ps1`, or use the tray menu's *Exit*, for a
+real exit; *Exit* writes `hotkey.disabled` so the watchdog leaves it alone.
 
 ### Why there is a local boot shim
 

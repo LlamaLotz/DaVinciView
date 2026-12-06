@@ -9,8 +9,12 @@
 # Deliberately quiet: no windows, no dialogs, no tray icon. Only start-all.log
 # records a restart, so it can be read after the fact.
 #
-# Ctrl+Alt+Q in the hotkey script writes hotkey.disabled and exits on purpose.
+# The tray menu's Exit writes hotkey.disabled and exits on purpose.
 # This script honours that file, so quitting stays quit until start-all is run.
+#
+# A pause (Ctrl+Alt+Q, hotkey.paused) is different: the process must stay alive,
+# because the same key has to resume it. The script re-applies its pause from
+# that file when it starts, so a restart while paused comes back paused.
 
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -18,6 +22,7 @@ $localDir    = Join-Path $env:LOCALAPPDATA 'DaVinciView'
 $launchLog   = Join-Path $localDir 'start-all.log'
 $localHotkey = Join-Path $localDir 'hotkey.ahk'
 $disabled    = Join-Path $localDir 'hotkey.disabled'
+$paused      = Join-Path $localDir 'hotkey.paused'
 
 function Say([string]$text) {
     $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + "  [watch] " + $text
@@ -64,7 +69,11 @@ Start-Process -FilePath $ahk -ArgumentList @($localHotkey)
 Start-Sleep -Seconds 2
 
 if (Get-Process AutoHotkey64 -ErrorAction SilentlyContinue) {
-    Say 'hotkey process had exited - restarted'
+    if (Test-Path $paused) {
+        Say 'hotkey process had exited - restarted (paused)'
+    } else {
+        Say 'hotkey process had exited - restarted'
+    }
 } else {
     Say 'hotkey process had exited - restart FAILED'
 }

@@ -14,6 +14,7 @@ $launchLog   = Join-Path $localDir 'start-all.log'
 $hotkeySrc   = Join-Path $root 'hotkey.ahk'
 $localHotkey = Join-Path $localDir 'hotkey.ahk'
 $disabled    = Join-Path $localDir 'hotkey.disabled'
+$paused      = Join-Path $localDir 'hotkey.paused'
 $watchSrc    = Join-Path $root 'watch-hotkey.ps1'
 $watchLocal  = Join-Path $localDir 'watch-hotkey.ps1'
 $taskName    = 'DaVinciView watch'
@@ -84,9 +85,12 @@ if (-not (Test-Path $ahk)) {
 if (-not (Test-Path $ahk)) {
     Say 'hotkeys  : AutoHotkey v2 not found: winget install --id AutoHotkey.AutoHotkey -e'
 } elseif (Test-Path $disabled) {
-    # Ctrl+Alt+Q left this behind. Starting again is the user asking for it back.
+    # The tray menu's Exit left this behind. Starting again is the user asking
+    # for the listener back, so drop the quit flag and the pause that went with
+    # it; a fresh start should mean actively publishing.
     Remove-Item $disabled -Force
-    Say 'hotkeys  : cleared the quit flag from Ctrl+Alt+Q'
+    Remove-Item $paused -Force -ErrorAction SilentlyContinue
+    Say 'hotkeys  : cleared the quit flag from a previous Exit'
 }
 
 if ((Test-Path $ahk) -and -not (Get-Process AutoHotkey64 -ErrorAction SilentlyContinue)) {
@@ -118,13 +122,21 @@ if ((Test-Path $ahk) -and -not (Get-Process AutoHotkey64 -ErrorAction SilentlyCo
         Start-Process -FilePath $ahk -ArgumentList @($localHotkey)
         Start-Sleep -Seconds 2
         if (Get-Process AutoHotkey64 -ErrorAction SilentlyContinue) {
-            Say 'hotkeys  : started (F9 / Ctrl+F9 / Ctrl+Alt+F9)'
+            if (Test-Path $paused) {
+                Say 'hotkeys  : started, PAUSED (Ctrl+Alt+Q resumes)'
+            } else {
+                Say 'hotkeys  : started (F9 / Ctrl+F9 / Ctrl+Alt+F9)'
+            }
         } else {
             Say 'hotkeys  : FAILED to stay running'
         }
     }
 } elseif (Test-Path $ahk) {
-    Say 'hotkeys  : already running'
+    if (Test-Path $paused) {
+        Say 'hotkeys  : already running (paused)'
+    } else {
+        Say 'hotkeys  : already running'
+    }
 }
 
 # --- watchdog -------------------------------------------------------------

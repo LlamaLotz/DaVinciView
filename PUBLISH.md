@@ -114,11 +114,18 @@ is ever recreated.
 The page shows a loader, then the frame with a HUD reading:
 
 ```text
-01:08:29 · 01:08:29 TP  3840x2160  dpr 2.00  fit  67%  01:00:11:12  8-bit preview  (master 16-bit)
+01:08:29 · 01:08:29 TP  3840x2160  dpr 2.00  fit  67%  latest.png  8-bit preview  (master 16-bit)  01:00:11:12
 ```
 
 The first clock is yours, the second is the ThinkPad's at capture time. If the
 two agree, both machines are in the same timezone.
+
+When a new frame arrives, the loader covers the download while the previous
+frame stays on screen; the swap happens only after the new image has decoded, so
+there is no black flash between frames. Blob's CDN will not cache the manifest
+for less than 60 seconds, so a press can take up to a minute to appear. If
+nothing has changed for 90 seconds the page adds a quiet *waiting for the
+ThinkPad* note rather than looking frozen — that is the cache, not a fault.
 
 If the page says *waiting for the first frame*, nothing has been published yet,
 or the store id in `public/index.html` is wrong. Check the Blob host directly —
