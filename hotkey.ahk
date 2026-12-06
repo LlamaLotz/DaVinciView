@@ -24,10 +24,18 @@ SENDER_LOG := OUT . "\sender.log"
 ; Everything below lives on the local disk, never the WSL share: Ctrl+Alt+Q has
 ; to work at any moment, including while the distro is asleep.
 ;
-; A_LocalAppData, not A_AppData. The flag used to be written to Roaming while
-; watch-hotkey.ps1 read Local, so a quit was never honoured and the watchdog
-; resurrected the listener about a minute later.
-STATE_DIR := A_LocalAppData . "\DaVinciView"
+; Local, not Roaming, because watch-hotkey.ps1 reads %LOCALAPPDATA% too. It used
+; to be Roaming here and Local there, so a quit was never honoured and the
+; watchdog resurrected the listener about a minute later.
+;
+; EnvGet, because AutoHotkey has no A_LocalAppData built-in (it has A_AppData for
+; Roaming only). Reading a non-existent built-in is a runtime error, not a parse
+; error, so /validate passes and the script dies on its first line instead.
+; The ternary is a fallback in case LOCALAPPDATA is ever stripped from the env.
+STATE_DIR := EnvGet("LOCALAPPDATA")
+if (STATE_DIR = "")
+    STATE_DIR := StrReplace(A_AppData, "\Roaming", "\Local")
+STATE_DIR := STATE_DIR . "\DaVinciView"
 PAUSED_FLAG := STATE_DIR . "\hotkey.paused"
 DISABLED_FLAG := STATE_DIR . "\hotkey.disabled"
 
@@ -61,6 +69,11 @@ AppendLog(text) {
 ; way quitting does.
 IsPaused() {
     global PAUSED_FLAG
+    ; Fail safe. A path bug must never take the listener down or strand it in a
+    ; half-paused state: no flag means "publishing", which is the harmless side
+    ; (F9 works) rather than a toggle that throws on every press.
+    if !IsSet(PAUSED_FLAG)
+        return false
     return FileExist(PAUSED_FLAG) ? true : false
 }
 
@@ -98,6 +111,13 @@ RefreshState() {
 ; always works in both directions - which is what a start/stop toggle needs.
 TogglePause(*) {
     global PAUSED_FLAG
+    ; Without a usable path the flag cannot be written or removed, so a toggle
+    ; would flip nothing while still reporting success. Say so instead.
+    if !IsSet(PAUSED_FLAG) {
+        MsgBox("Pause state path is not set (PAUSED_FLAG is empty).`n"
+            . "Hotkeys are still publishing.", "DaVinciView")
+        return
+    }
     if IsPaused() {
         try FileDelete(PAUSED_FLAG)
         TrayTip("Hotkeys resumed - F9 works again", "DaVinciView", 1)
@@ -165,8 +185,15 @@ ShowLog(*) {
 ; A pause is forgotten on exit: starting again should mean "working again".
 QuitNow(*) {
     global DISABLED_FLAG, PAUSED_FLAG
-    try FileOpen(DISABLED_FLAG, "w").Close()
-    try FileDelete(PAUSED_FLAG)
+    if IsSet(DISABLED_FLAG) {
+        try FileOpen(DISABLED_FLAG, "w").Close()
+    } else {
+        ; Without the flag the watchdog would undo this exit within a minute.
+        MsgBox("Could not write the quit flag (DISABLED_FLAG is empty).`n"
+            . "The watchdog will restart the listener.", "DaVinciView")
+    }
+    if IsSet(PAUSED_FLAG)
+        try FileDelete(PAUSED_FLAG)
     ExitApp()
 }
 
