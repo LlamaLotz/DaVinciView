@@ -48,9 +48,10 @@ not a bug, and the page updates by itself; it does not need a reload.
 
 ## Cost
 
-Hobby limits: 1 GB storage, 10 GB transfer, 2,000 uploads per month. Fixed
-pathnames mean storage does not grow, which matters because a 3.3 MB PNG left in
-place would otherwise accumulate past 1 GB in about 300 presses.
+Hobby limits: 1 GB storage, 10 GB transfer, 2,000 uploads per month. Each press
+uploads one image plus the manifest, and older images are pruned after each
+publish (the four most recent are kept), so storage stays near four frames
+rather than growing by one frame per press.
 
 Each F9 press is 2 uploads, so roughly 1,000 presses a month fit the free tier.
 Hobby is personal and non-commercial use only.

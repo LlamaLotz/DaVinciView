@@ -148,11 +148,20 @@ def delete(cfg: dict, pathname: str) -> None:
 
 
 def list_blobs(cfg: dict) -> list[dict]:
-    """Every object in the store, for pruning. Requires the store id."""
+    """Every object in the store, for pruning.
+
+    The Blob token is already scoped to a single store, so the list call works
+    without a storeId (verified against the live API). A storeId is still sent
+    when one is configured, because a token that can see several stores needs it
+    to disambiguate.
+    """
+    params = {}
     store = cfg.get("store_id")
-    if not store:
-        raise RuntimeError("no store_id configured, cannot list")
-    url = _api_base(cfg) + "?" + urllib.parse.urlencode({"storeId": store})
+    if store:
+        params["storeId"] = store
+    url = _api_base(cfg)
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
     out = _request(cfg, url, method="GET", timeout=60)
     return out.get("blobs") or out.get("data") or []
 
