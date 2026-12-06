@@ -99,6 +99,12 @@ PAGE = r"""<!doctype html>
   const params = new URLSearchParams(location.search);
   const interval = Math.max(500, parseInt(params.get('poll') || '1500', 10));
 
+  // Safari is the only engine that decodes TIFF. Chrome reports "Safari" in its
+  // UA string, so require the absence of Chrome/Chromium/etc as well.
+  const IS_SAFARI = /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(navigator.userAgent);
+  const FORCE_PNG = params.get('png') === '1';
+  const FORCE_TIF = params.get('tif') === '1';
+
   let mode = params.get('mode') === 'actual' ? 'actual' : 'fit';
   let current = null;
 
@@ -143,6 +149,7 @@ PAGE = r"""<!doctype html>
     }
     if (current && current.file) bits.push(current.file);
     if (current && current.bit_depth) bits.push(current.bit_depth + '-bit');
+    if (current && current.shown) bits.push(current.shown);
     hud.textContent = bits.join('  ');
     hud.style.color = exact ? '#7a7a7a' : '#ffb84d';
   }
@@ -153,21 +160,48 @@ PAGE = r"""<!doctype html>
   }
 
   function paint(info) {
-    if (!info || !info.file) return;
+    if (!info) return;
+
+    // Safari is the only browser that decodes TIFF, so everywhere else takes
+    // the companion PNG the sender writes. Safari keeps the 16-bit original.
+    const wantPng = FORCE_PNG || (!FORCE_TIF && !IS_SAFARI && !!info.png);
+    const file = wantPng ? info.png : info.file;
+    if (!file) return;
+
     const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
-    const url = '/frame/' + encodeURIComponent(info.file) + '?v=' + v;
-    if (current && current.file === info.file && current.mtime === info.mtime
+    const url = '/frame/' + encodeURIComponent(file) + '?v=' + v;
+    if (current && current.file === file && current.mtime === info.mtime
         && img.dataset.url === url) {
       return;
     }
-    current = info;
+    current = Object.assign({}, info, { file: file, shown: wantPng ? 'png' : 'tif' });
     img.dataset.url = url;
+    img.dataset.fallback = '';
     img.onload = () => {
       if (mode === 'actual') sizeActual(); else clearSizing();
       updateHud();
       showError('');
     };
-    img.onerror = () => showError('could not render ' + info.file + ' (Safari supports TIFF natively)');
+    img.onerror = () => {
+      // Last resort: if the preferred file will not decode, try the other one.
+      if (!img.dataset.fallback && info.png && file !== info.png) {
+        img.dataset.fallback = '1';
+        img.dataset.url = '/frame/' + encodeURIComponent(info.png) + '?v=' + v;
+        current.file = info.png;
+        current.shown = 'png';
+        img.src = img.dataset.url;
+        return;
+      }
+      if (!img.dataset.fallback && file !== info.file) {
+        img.dataset.fallback = '1';
+        img.dataset.url = '/frame/' + encodeURIComponent(info.file) + '?v=' + v;
+        current.file = info.file;
+        current.shown = 'tif';
+        img.src = img.dataset.url;
+        return;
+      }
+      showError('could not render ' + file);
+    };
     img.src = url;
   }
 
@@ -273,12 +307,32 @@ class Handler(BaseHTTPRequestHandler):
 
         if not candidates:
             return {"file": None}
-        p = max(candidates, key=lambda q: q.stat().st_mtime)
+
+        # Pick the master first: latest.tif outranks latest.png even though the
+        # PNG is written a moment later. Safari must get the 16-bit original.
+        by_ext = {p.suffix.lower(): p for p in candidates if p.stem == "latest"}
+        p = None
+        for ext in (".tif", ".tiff", ".png", ".jpg", ".jpeg"):
+            if ext in by_ext:
+                p = by_ext[ext]
+                break
+        if p is None:
+            p = max(candidates, key=lambda q: q.stat().st_mtime)
         st = p.stat()
         out = dict(meta)
         out["file"] = p.name
         out["mtime"] = st.st_mtime
         out["size"] = st.st_size
+        # The sender writes latest.png for browsers that cannot decode TIFF.
+        # Report it only when it is at least as new as the TIFF, so a stale PNG
+        # from an earlier frame is never shown.
+        companion = d / "latest.png"
+        if companion.is_file() and p.suffix.lower() != ".png":
+            try:
+                if companion.stat().st_mtime >= st.st_mtime - 1:
+                    out["png"] = companion.name
+            except OSError:
+                pass
         return out
 
     def _serve_frame(self, name: str):

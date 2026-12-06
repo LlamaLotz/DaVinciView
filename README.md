@@ -144,6 +144,29 @@ sharpness field. Compare it on the Air against the LG:
 - Skin or saturation off → profile/colour-management problem.
 - Soft detail at 1:1 → scaling/DPR problem.
 
+## Browser support
+
+Safari is the only browser that decodes TIFF. So the sender writes two files:
+
+| File | Size (4K) | For |
+| --- | --- | --- |
+| `latest.tif` | ~50 MB | **Safari** — the 16-bit master, colour-managed |
+| `latest.png` | ~3–25 MB | Everything else (Chrome, Firefox, Edge, phones) |
+
+The PNG is derived from the TIFF we already have, so there is no second Resolve
+export and no second NR pass. It is 8-bit and carries an sRGB `iCCP` chunk.
+Safari always takes the TIFF; every other browser is switched to the PNG
+automatically. The HUD shows which one is on screen (`tif` or `png`).
+
+Force either file with `?png=1` or `?tif=1` if you ever need to check.
+
+Because a 16-bit sample is reduced by taking its high byte, the PNG differs
+from the master by at most one 8-bit code value — verified on 20,000 sampled
+pixels of a real frame.
+
+History frames stay TIFF-only, so the PNG costs one extra file per publish,
+not two per frame.
+
 ## Protocol for the viewer
 
 - `GET /` → the page

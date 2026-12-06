@@ -132,6 +132,104 @@ def write_tiff16(
     return len(payload)
 
 
+def read_tiff_rgb16(path: str) -> tuple[int, int, bytes]:
+    """Return ``(width, height, rgb16_le)`` for an uncompressed 16-bit RGB TIFF.
+
+    The samples are normalised to little-endian pairs so callers can take the
+    high byte at a fixed offset (``data[1::2]``) regardless of how the file was
+    written. Only uncompressed, single-plane RGB TIFFs are supported, which is
+    what Resolve and our own writer produce.
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:2] not in (b"II", b"MM"):
+        raise ValueError("not a TIFF file")
+    le = data[:2] == b"II"
+    e = "<" if le else ">"
+    if struct.unpack(e + "H", data[2:4])[0] != 42:
+        raise ValueError("not a classic TIFF")
+
+    ifd = struct.unpack(e + "I", data[4:8])[0]
+    count = struct.unpack(e + "H", data[ifd : ifd + 2])[0]
+
+    tags: dict[int, tuple[int, int, bytes]] = {}
+    for i in range(count):
+        off = ifd + 2 + 12 * i
+        tag, typ, cnt = struct.unpack(e + "HHI", data[off : off + 8])
+        total = _TYPE_SIZE.get(typ, 1) * cnt
+        field = data[off + 8 : off + 12]
+        if total <= 4:
+            raw = field[:total]
+        else:
+            start = struct.unpack(e + "I", field)[0]
+            raw = data[start : start + total]
+        tags[tag] = (typ, cnt, raw)
+
+    def values(tag):
+        if tag not in tags:
+            return []
+        typ, cnt, raw = tags[tag]
+        if typ == SHORT:
+            return list(struct.unpack(e + "%dH" % cnt, raw[: cnt * 2]))
+        if typ == LONG:
+            return list(struct.unpack(e + "%dI" % cnt, raw[: cnt * 4]))
+        return []
+
+    width = (values(256) or [0])[0]
+    height = (values(257) or [0])[0]
+    bits = values(258) or [16]
+    compression = (values(259) or [1])[0]
+    samples = (values(277) or [3])[0]
+    photometric = (values(262) or [2])[0]
+    planar = (values(284) or [1])[0]
+
+    if compression != 1:
+        raise ValueError("compressed TIFF (compression=%d) is not supported" % compression)
+    if any(b != 16 for b in bits):
+        raise ValueError("expected 16-bit samples, got %r" % (bits,))
+    if samples < 3:
+        raise ValueError("expected RGB, got %d samples per pixel" % samples)
+    if photometric != 2:
+        raise ValueError("expected RGB photometric, got %d" % photometric)
+    if planar != 1:
+        raise ValueError("planar TIFF layout is not supported")
+
+    offsets = values(273)
+    byte_counts = values(279)
+    if not offsets:
+        raise ValueError("missing strip offsets")
+
+    expected = width * height * samples * 2
+    payload = bytearray()
+    for i, start in enumerate(offsets):
+        length = byte_counts[i] if i < len(byte_counts) else expected
+        payload += data[start : start + length]
+        if len(payload) >= expected:
+            break
+
+    if len(payload) < expected:
+        raise ValueError("truncated pixel data: %d of %d bytes" % (len(payload), expected))
+
+    # Drop any alpha channel by keeping the first three samples of each pixel,
+    # then normalise to little-endian pairs.
+    if samples == 3 and le:
+        out = bytes(payload[:expected])
+    else:
+        out = bytearray(width * height * 6)
+        for px in range(width * height):
+            src = px * samples * 2
+            for c in range(3):
+                lo = payload[src + c * 2]
+                hi = payload[src + c * 2 + 1]
+                if le:
+                    out[px * 6 + c * 2] = lo
+                    out[px * 6 + c * 2 + 1] = hi
+                else:  # big-endian source -> reorder into little-endian
+                    out[px * 6 + c * 2] = hi
+                    out[px * 6 + c * 2 + 1] = lo
+        out = bytes(out)
+
+    return width, height, out
 def read_tiff_info(path: str) -> dict:
     """Parse just the header/IFD so we can report bit depth, size and ICC."""
     with open(path, "rb") as fh:

@@ -27,6 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import pngwrite
 from . import tiffwrite
 from .icc import sRGB_profile_bytes, sRGB_profile_path
 from .testchart import build_chart
@@ -179,6 +180,25 @@ def _ensure_tagged_tiff(src: Path, dst: Path) -> None:
     shutil.copyfile(src, dst)
 
 
+def _write_companion_png(tiff_path: Path, out_dir: Path) -> Path | None:
+    """Write ``latest.png`` next to ``latest.tif`` for non-Safari browsers.
+
+    Safari colour-manages the 16-bit TIFF, so it stays the file the page
+    prefers. Everything else gets this 8-bit PNG. Derived from the TIFF we
+    already have, so there is no second Resolve export and no second NR pass.
+    """
+    try:
+        target = out_dir / "latest.png"
+        staged = _staging(out_dir, ".png")
+        size = pngwrite.png_from_tiff(str(tiff_path), str(staged), icc=sRGB_profile_bytes())
+        _atomic_replace(staged, target)
+        _log(f"companion PNG for non-Safari browsers ({size/1e6:.1f} MB)")
+        return target
+    except Exception as exc:  # noqa: BLE001 - the TIFF alone is still usable
+        _log(f"warning: could not write companion PNG ({exc})")
+        return None
+
+
 def synth_frame(out_dir: Path, width: int, height: int, *, keep_history: bool) -> Path:
     _log(f"synthesising {width}x{height} test chart")
     icc = sRGB_profile_bytes()
@@ -200,7 +220,9 @@ def synth_frame(out_dir: Path, width: int, height: int, *, keep_history: bool) -
             "icc": (sRGB_profile_path() or "none"),
             "time": _dt.datetime.now().isoformat(timespec="seconds"),
         }
-        return _publish(out_dir, tmp, keep_history=keep_history, meta=meta)
+        result = _publish(out_dir, tmp, keep_history=keep_history, meta=meta)
+        _write_companion_png(result if keep_history else out_dir / "latest.tif", out_dir)
+        return result
 
 
 # --------------------------------------------------------------------------- #
@@ -309,6 +331,7 @@ def grab_from_resolve(out_dir: Path, *, keep_history: bool, render_frame: bool) 
             "time": _dt.datetime.now().isoformat(timespec="seconds"),
         }
         path = _publish(out_dir, tagged, keep_history=keep_history, meta=meta)
+        _write_companion_png(out_dir / "latest.tif", out_dir)
         _log(f"{where} -> {info['width']}x{info['height']} "
              f"{meta['bit_depth']}-bit, {info['icc_bytes']} ICC bytes")
         return path
