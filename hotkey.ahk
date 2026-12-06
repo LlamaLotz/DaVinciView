@@ -15,11 +15,11 @@ SENDER := ROOT . "\app\send_frame.py"
 OUT := "C:\Users\Shiva\davinciview-share"
 
 ; Run the sender and report the outcome in the tray.
-; Hidden := true keeps the console out of the way for normal presses.
-RunSender(args, tipWorking, tipDone, Hidden := true) {
+; Visible := false keeps the console out of the way for normal presses.
+RunSender(args, tipWorking, tipDone, Visible := false) {
     TrayTip("DaVinciView", tipWorking, 1)
     cmd := 'python "' . SENDER . '" --out "' . OUT . '" ' . args
-    opts := Hidden ? "Hide" : ""
+    opts := Visible ? "" : "Hide"
     rc := RunWait(A_ComSpec . ' /c ' . cmd, , opts)
     if (rc = 0)
         TrayTip("DaVinciView", tipDone, 1)
@@ -34,7 +34,9 @@ F9:: RunSender("", "Exporting current frame…", "Frame published")
 
 ; Ctrl+F9: report what Resolve would export, without publishing anything.
 ; Left visible because the whole point is to read the numbers.
-^F9:: RunSender("--probe", "Probing Resolve…", "Probe finished", false)
+^F9:: RunSender("--probe", "Probing Resolve…", "Probe finished", true)
 
-; Ctrl+Shift+F9: publish the synthetic test chart (no Resolve needed).
-^+F9:: RunSender("--dry-run", "Building test chart…", "Test chart published")
+; Ctrl+Alt+F9: publish the synthetic test chart. Kept off Ctrl+Shift+F9 so an
+; accidental press while grading cannot replace a real frame with a chart.
+; Sized to the project resolution so it does not change scale on the Air.
+^!F9:: RunSender("--dry-run --width 3840 --height 2160", "Building test chart…", "Test chart published")

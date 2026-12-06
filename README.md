@@ -11,11 +11,20 @@ still over the network. The Air is only a colour-managed screen.
 | `app/sender.py` | ThinkPad | Exports the current frame, tags it sRGB, writes `latest.*` atomically |
 | `app/viewer.py` | ThinkPad or Air | Serves the shared folder and a single black page |
 | `hotkey.ahk` | ThinkPad | Binds **F9** to the sender |
-| `send.bat` / `start-viewer.bat` / `start-hotkey.bat` | ThinkPad | Double-click wrappers |
+| `start-all.ps1` | ThinkPad | Starts the viewer and hotkeys; runs at login |
+| `send.bat` / `start-viewer.bat` / `start-hotkey.bat` | ThinkPad | Individual double-click wrappers |
 
 No third-party Python packages are needed. 16-bit TIFF writing, ICC tagging
 and the HTTP server are all pure stdlib. AutoHotkey v2 is the one extra
 program (install once with `winget install --id AutoHotkey.AutoHotkey -e`).
+
+### Starting automatically
+
+`start-all.ps1` is linked from the Startup folder, so the viewer and the
+hotkeys come up when you log in. It is idempotent — running it by hand while
+they are already up does nothing. To stop it starting at login, delete
+`DaVinciView.lnk` from
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`.
 
 ## Daily use
 
@@ -101,11 +110,16 @@ Verified against **Resolve 21.2.0.6** on a 4K project:
 | --- | --- |
 | **F9** | Export the current frame and publish it (fast path) |
 | **Ctrl+F9** | Probe: report project, timeline, timecode and real bit depth without publishing |
-| **Ctrl+Shift+F9** | Publish the synthetic test chart (no Resolve needed) |
+| **Ctrl+Alt+F9** | Publish the synthetic test chart (no Resolve needed) |
 
 `Ctrl+F9` is the one to reach for if a frame looks wrong — it prints exactly
 what Resolve handed over, so you can see whether you got 16-bit and whether an
 ICC profile was attached.
+
+The test chart sits on **Ctrl+Alt+F9** deliberately: it is a modifier further
+from F9 than Ctrl+Shift+F9 was, so you cannot replace a real graded frame with
+a chart by accident. It renders at 3840×2160 to match the timeline, so the Air
+does not jump scale when you switch between the chart and a real frame.
 
 ## The colour-management caveat
 
