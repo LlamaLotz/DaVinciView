@@ -47,6 +47,15 @@ looks like a small **H**; right-clicking it gives *Publish current frame*,
 *Show last log* and *Reload hotkeys*. If the icon is missing, the script is not
 running.
 
+AutoHotkey has died silently more than once with no crash record and no reboot,
+so the listener is now self-healing: a scheduled task (**DaVinciView watch**) runs
+`watch-hotkey.ps1` every minute and restarts it if the process is gone. The
+restart is recorded in `start-all.log` as `[watch] ... restarted`.
+
+Because of that, **Ctrl+Alt+Q** (and the tray menu's *Exit*) writes
+`%LOCALAPPDATA%\DaVinciView\hotkey.disabled` first, so quitting stays quit. Run
+`start-all.ps1` again to clear the flag and come back.
+
 Everything the listener and viewer report is appended to:
 
 ```text

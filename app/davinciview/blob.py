@@ -53,7 +53,11 @@ def config() -> dict:
     path = Path(os.environ.get("APPDATA", "")) / "DaVinciView" / "publish.json"
     if path.is_file():
         try:
-            out.update(json.loads(path.read_text("utf-8")))
+            # utf-8-sig, not utf-8: Windows editors and PowerShell's
+            # Set-Content -Encoding UTF8 both write a BOM, which json.loads
+            # rejects. Silently skipping the file made the mirror look
+            # unconfigured rather than misconfigured.
+            out.update(json.loads(path.read_text("utf-8-sig")))
         except Exception as exc:  # noqa: BLE001 - a bad file must not break F9
             _log(f"warning: ignoring unreadable {path} ({exc})")
 

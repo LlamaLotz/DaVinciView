@@ -20,6 +20,9 @@ ROOT := "\\wsl.localhost\Ubuntu-24.04\home\shiva\projects\DaVinciView"
 SENDER := ROOT . "\app\send_frame.py"
 OUT := "C:\Users\Shiva\davinciview-share"
 SENDER_LOG := OUT . "\sender.log"
+; The watchdog (watch-hotkey.ps1) restarts this script within about a minute if
+; the process disappears. This flag is how a deliberate quit stays quit.
+DISABLED_FLAG := A_AppData . "\DaVinciView\hotkey.disabled"
 
 ; A tray icon is the only way to tell at a glance whether the hotkeys are live.
 ; Without one, a dead listener is completely silent, which is exactly how F9
@@ -95,6 +98,14 @@ ShowLog(*) {
         MsgBox("No log yet. Press F9 once.", "DaVinciView")
 }
 
+; Leaving a flag behind is what stops the watchdog from restarting a listener you
+; closed on purpose. Run start-all.ps1 (or delete the flag) to come back.
+QuitNow(*) {
+    global DISABLED_FLAG
+    try FileAppend("", DISABLED_FLAG)
+    ExitApp()
+}
+
 ; Give the tray icon a useful menu instead of just Open/Exit.
 trayMenu := A_TrayMenu
 trayMenu.Add("Publish current frame`tF9", PublishNow)
@@ -104,7 +115,7 @@ trayMenu.Add("Show last log", ShowLog)
 trayMenu.Add("Open share folder", OpenShare)
 trayMenu.Add()
 trayMenu.Add("Reload hotkeys`tCtrl+Alt+R", (*) => Reload())
-trayMenu.Add("Exit", (*) => ExitApp())
+trayMenu.Add("Exit", QuitNow)
 
 AppendLog("started; ROOT=" . ROOT)
 
@@ -125,5 +136,6 @@ F9:: RunSender("", "Exporting current frame...", "Frame published")
 ; resident silently.
 ^!R:: Reload()
 
-; Ctrl+Alt+Q: quit on purpose, so the tray icon vanishing is intentional.
-^!Q:: ExitApp()
+; Ctrl+Alt+Q: quit on purpose. Leaves the disabled flag so the watchdog does not
+; immediately undo it; run start-all.ps1 to bring the listener back.
+^!Q:: QuitNow()

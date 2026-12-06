@@ -13,6 +13,10 @@ $localDir    = Join-Path $env:LOCALAPPDATA 'DaVinciView'
 $launchLog   = Join-Path $localDir 'start-all.log'
 $hotkeySrc   = Join-Path $root 'hotkey.ahk'
 $localHotkey = Join-Path $localDir 'hotkey.ahk'
+$disabled    = Join-Path $localDir 'hotkey.disabled'
+$watchSrc    = Join-Path $root 'watch-hotkey.ps1'
+$watchLocal  = Join-Path $localDir 'watch-hotkey.ps1'
+$taskName    = 'DaVinciView watch'
 
 New-Item -ItemType Directory -Force -Path $localDir | Out-Null
 
@@ -79,9 +83,13 @@ if (-not (Test-Path $ahk)) {
 
 if (-not (Test-Path $ahk)) {
     Say 'hotkeys  : AutoHotkey v2 not found: winget install --id AutoHotkey.AutoHotkey -e'
-} elseif (Get-Process AutoHotkey64 -ErrorAction SilentlyContinue) {
-    Say 'hotkeys  : already running'
-} else {
+} elseif (Test-Path $disabled) {
+    # Ctrl+Alt+Q left this behind. Starting again is the user asking for it back.
+    Remove-Item $disabled -Force
+    Say 'hotkeys  : cleared the quit flag from Ctrl+Alt+Q'
+}
+
+if ((Test-Path $ahk) -and -not (Get-Process AutoHotkey64 -ErrorAction SilentlyContinue)) {
     # AutoHotkey parses the script from disk, so a script on the WSL share only
     # loads if the distro is awake at that instant. Run a local copy instead; it
     # still calls the sender on the share, by which point WSL is up.
@@ -115,6 +123,36 @@ if (-not (Test-Path $ahk)) {
             Say 'hotkeys  : FAILED to stay running'
         }
     }
+} elseif (Test-Path $ahk) {
+    Say 'hotkeys  : already running'
+}
+
+# --- watchdog -------------------------------------------------------------
+# AutoHotkey has died silently more than once with no crash record. Nothing here
+# can prevent that, so instead the listener is made self-healing: a scheduled
+# task runs watch-hotkey.ps1 every minute and restarts it if it is gone.
+# Copy locally for the same reason the hotkey script is local: the task must run
+# whether or not WSL happens to be awake.
+if (Test-Path $watchSrc) {
+    Copy-Item $watchSrc $watchLocal -Force
+    try {
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+            -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $watchLocal + '"')
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+            -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -StartWhenAvailable `
+            -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
+            -Settings $settings -Description 'Restarts the DaVinciView F9 listener if it exits' `
+            -Force -ErrorAction Stop | Out-Null
+        Say 'watchdog : every 1 min, restarts the listener if it exits'
+    } catch {
+        # A missing watchdog must not stop the viewer or the hotkeys.
+        Say ('watchdog : could not register the task (' + $_.Exception.Message + ')')
+    }
+} else {
+    Say "watchdog : $watchSrc not found - skipping"
 }
 
 Say "--- done"

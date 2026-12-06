@@ -37,12 +37,17 @@ Hobby is personal and non-commercial use only.
 
 ## One-time setup
 
-1. **Create a public Blob store** in the Vercel dashboard (Storage -> Blob ->
-   Public). Copy its **store id**; the host is
-   `<store-id>.public.blob.vercel-storage.com`.
+This is done. The notes below are what it took, so it can be redone if the store
+is ever recreated.
 
-2. **Point the rewrite at that host.** Edit `vercel.json` in the repository root
-   and replace `REPLACE_WITH_STORE` with the store id.
+1. **Create a public Blob store** in the Vercel dashboard (Storage -> Blob ->
+   Public). The host is `<store-id>.public.blob.vercel-storage.com`, where the
+   store id is random — it is not a name you choose. Read it back from the
+   response to an upload rather than assuming: `*.public.blob.vercel-storage.com`
+   is wildcard DNS, so every name resolves and DNS proves nothing.
+
+2. **Point the rewrite at that host.** `vercel.json` in the repository root holds
+   it (`/api/latest` -> `<store>.public.blob.vercel-storage.com/latest.json`).
 
 3. **Import the repository and press Deploy.** No build settings to change: the
    root `vercel.json` already pins the framework to "Other"
@@ -75,6 +80,11 @@ Hobby is personal and non-commercial use only.
    Environment variables `DVV_BLOB_TOKEN`, `DVV_BLOB_BASE` and `DVV_BLOB_API`
    override the file, which is useful for a one-off test.
 
+   Write that file **without a BOM**. PowerShell's
+   `Set-Content -Encoding UTF8` adds one, and although `blob.config()` now reads
+   with `utf-8-sig` to tolerate it, a BOM was originally what made the mirror
+   report "not configured" instead of failing loudly.
+
 5. Press F9. `sender.log` records either
    `public mirror updated (2.2 MB)` or the reason it was skipped.
 
@@ -90,7 +100,16 @@ The first clock is yours, the second is the ThinkPad's at capture time. If the
 two agree, both machines are in the same timezone.
 
 If the page says *waiting for the first frame*, nothing has been published yet,
-or the rewrite host is still the placeholder.
+or the rewrite host is wrong. Check the Blob host directly — a `404` on
+`latest.json` means the rewrite points at a store that does not exist:
+
+```text
+https://<store-id>.public.blob.vercel-storage.com/latest.json
+```
+
+Note that `*.public.blob.vercel-storage.com` is wildcard DNS: every name resolves
+to the same address, so a successful DNS lookup proves nothing. Only an object
+request distinguishes a real store from a typo.
 
 ## What is public
 

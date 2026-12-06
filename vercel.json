@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/api/latest",
-      "destination": "https://LATESTVIEW.public.blob.vercel-storage.com/latest.json"
+      "destination": "https://sxwk88tv1ccdhdxe.public.blob.vercel-storage.com/latest.json"
     }
   ],
   "headers": [
