@@ -41,12 +41,18 @@ Hobby is personal and non-commercial use only.
    Public). Copy its **store id**; the host is
    `<store-id>.public.blob.vercel-storage.com`.
 
-2. **Point the rewrite at that host.** Edit `public/vercel.json` and replace
-   `REPLACE_WITH_STORE` with the store id.
+2. **Point the rewrite at that host.** Edit `vercel.json` in the repository root
+   and replace `REPLACE_WITH_STORE` with the store id.
 
-3. **Create the deployment.** Import the repo, and set **Root Directory** to
-   `public/`. Do not skip this: the repository root contains the Resolve sender,
-   which should never be published.
+3. **Import the repository and press Deploy.** No build settings to change: the
+   root `vercel.json` already pins the framework to "Other"
+   (`framework: null`) and sets `outputDirectory` to `public`. Do not set a Root
+   Directory — leaving it at the repository root is what makes this work.
+
+   That file has to live at the repo root: Vercel looks for `vercel.json` there,
+   not inside the output directory. Only `public/` is served, so `app/` and the
+   Resolve scripts are never reachable; `.vercelignore` is the second layer, and
+   even a misconfigured project cannot upload the sender.
 
 4. **Give the sender its token.** Create
 

@@ -1,15 +1,10 @@
-# Only public/ is meant to deploy. This file is a second line of defence for
-# anyone who deploys from the repository root by mistake: the Resolve sender and
-# viewer describe a local setup and must never be published.
-app/
-shared/
-plan/
-*.py
-*.bat
-*.ps1
-*.ahk
-*.md
-.gitignore
-opencode.json
-nexus-mcp.mjs
-.freebuff/
+# Allowlist: ignore the whole repo, then re-allow only the site.
+#
+# The viewer is served from public/ because vercel.json sets
+# "outputDirectory": "public". This file is the belt-and-braces half: even if a
+# project is misconfigured to serve the repository root, app/ (the Resolve
+# sender and viewer) still cannot be uploaded or served.
+/*
+!vercel.json
+!public
+!public/**
