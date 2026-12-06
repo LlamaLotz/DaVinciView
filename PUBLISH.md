@@ -1,0 +1,94 @@
+# Publishing to Vercel (public preview page)
+
+This mirrors the PNG to a public URL so anyone can see the current frame without
+Tailscale or an SMB login. It is strictly an addition: the LAN viewer and the
+16-bit TIFF the Air uses are unchanged, and F9 keeps working if any of this is
+misconfigured.
+
+```text
+F9 -> sender -> latest.tif  -> LAN viewer (unchanged, 16-bit, Safari)
+             -> latest.png  -> Vercel Blob -> static page on Vercel
+```
+
+## Why it is built this way
+
+Two Vercel limits decide the shape:
+
+* **Function responses cap at 4.5 MB.** A 50 MB TIFF cannot be served from a
+  Function, so the public page always shows the 8-bit PNG.
+* **Blob URLs are meant for direct `<img>` loading.** Fetching them with
+  `fetch()` has a history of CORS failures, so the manifest is served same-origin
+  through a `vercel.json` rewrite instead of from the browser.
+
+The upload goes straight to Blob, never through a Function, so the 4.5 MB body
+cap does not apply either. Both objects use fixed pathnames
+(`latest.png`, `latest.json`), so storage stays flat at about one frame instead
+of growing with every press. The page appends `?v=<mtime>`, and a query string
+is part of the CDN cache key, so a new frame is fetched fresh.
+
+## Cost
+
+Hobby limits: 1 GB storage, 10 GB transfer, 2,000 uploads per month. Fixed
+pathnames mean storage does not grow, which matters because a 3.3 MB PNG left in
+place would otherwise accumulate past 1 GB in about 300 presses.
+
+Each F9 press is 2 uploads, so roughly 1,000 presses a month fit the free tier.
+Hobby is personal and non-commercial use only.
+
+## One-time setup
+
+1. **Create a public Blob store** in the Vercel dashboard (Storage -> Blob ->
+   Public). Copy its **store id**; the host is
+   `<store-id>.public.blob.vercel-storage.com`.
+
+2. **Point the rewrite at that host.** Edit `public/vercel.json` and replace
+   `REPLACE_WITH_STORE` with the store id.
+
+3. **Create the deployment.** Import the repo, and set **Root Directory** to
+   `public/`. Do not skip this: the repository root contains the Resolve sender,
+   which should never be published.
+
+4. **Give the sender its token.** Create
+
+   ```text
+   %APPDATA%\DaVinciView\publish.json
+   ```
+
+   with:
+
+   ```json
+   {
+     "token": "vercel_blob_rw_...",
+     "png_name": "latest.png",
+     "manifest_name": "latest.json"
+   }
+   ```
+
+   A read-write token is required because the sender runs outside Vercel, where
+   OIDC is not available. Keep this file out of version control; it is a secret.
+   Environment variables `DVV_BLOB_TOKEN`, `DVV_BLOB_BASE` and `DVV_BLOB_API`
+   override the file, which is useful for a one-off test.
+
+5. Press F9. `sender.log` records either
+   `public mirror updated (2.2 MB)` or the reason it was skipped.
+
+## Checking it works
+
+The page shows a loader, then the frame with a HUD reading:
+
+```text
+01:08:29 · 01:08:29 TP  3840x2160  dpr 2.00  fit  67%  01:00:11:12  8-bit preview  (master 16-bit)
+```
+
+The first clock is yours, the second is the ThinkPad's at capture time. If the
+two agree, both machines are in the same timezone.
+
+If the page says *waiting for the first frame*, nothing has been published yet,
+or the rewrite host is still the placeholder.
+
+## What is public
+
+Anyone with the URL can see the most recent frame. The page is `noindex`, and
+the deployment URL is unguessable, but that is obscurity rather than access
+control: if the link is shared, the frame is public. History frames are never
+uploaded.

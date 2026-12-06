@@ -211,14 +211,34 @@ PAGE = r"""<!doctype html>
     img.style.height = (img.naturalHeight / dpr) + 'px';
   }
 
+  // Format a Date as HH:MM:SS in the browser's own timezone.
+  function clock(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  // What the sender's wall clock read when it captured the frame. Built from the
+  // recorded string and offset rather than by parsing "time" into a Date: a
+  // naive ISO string is read as UTC by some browsers and as local by others, so
+  // Date would silently shift this by hours.
+  function senderClock(info) {
+    if (!info || typeof info.time !== 'string') return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(info.time);
+    return m ? m[4] + ':' + m[5] + ':' + m[6] : '';
+  }
+
   function updateHud() {
     const bits = [];
-    // When the frame landed, in this machine's local time. mtime is a real Unix
-    // timestamp, so the Air shows its own clock, not the ThinkPad's.
-    if (current && current.mtime) {
-      const d = new Date(current.mtime * 1000);
-      const p = (n) => String(n).padStart(2, '0');
-      bits.push(p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+    // Two clocks, because they answer different questions: "how long ago was
+    // that, in my time" and "when did the grader capture it, in theirs".
+    // mtime is a true Unix instant, so it renders in this device's timezone.
+    const mine = current && current.mtime ? clock(new Date(current.mtime * 1000)) : '';
+    const theirs = senderClock(current);
+    if (mine || theirs) {
+      let stamp = mine || '';
+      if (mine && theirs) stamp += ' · ';
+      if (theirs) stamp += theirs + ' TP';
+      bits.push(stamp);
     }
     if (img.naturalWidth) bits.push(img.naturalWidth + 'x' + img.naturalHeight);
     const dpr = window.devicePixelRatio || 1;

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import json
 import os
 import re
 import shutil
@@ -28,6 +29,7 @@ import time
 from pathlib import Path
 
 from . import pngwrite
+from . import blob
 from . import tiffwrite
 from .icc import sRGB_profile_bytes, sRGB_profile_path
 from .testchart import build_chart
@@ -67,13 +69,28 @@ def _atomic_write_text(path: Path, text: str) -> None:
     _atomic_replace(tmp, path)
 
 
+def _local_stamp() -> dict:
+    """The sender's wall clock plus its UTC offset.
+
+    ``time`` alone is ambiguous: a naive local string cannot be interpreted by a
+    viewer in another timezone. Recording the offset means a page anywhere can
+    show what the clock on this machine read at capture time, instead of
+    assuming both ends share a timezone.
+    """
+    now = _dt.datetime.now().astimezone()
+    off = now.utcoffset() or _dt.timedelta(0)
+    return {
+        "time": now.strftime("%Y-%m-%dT%H:%M:%S"),
+        "utc_offset_minutes": int(off.total_seconds() // 60),
+    }
+
+
 def _write_sidecar(latest: Path, meta: dict) -> None:
     """Write sidecar JSON next to latest.* as latest.json (viewer reads it)."""
     lines = [f"{k}: {v}" for k, v in meta.items()]
     txt = latest.with_name("latest.txt")
     _atomic_write_text(txt, "\n".join(lines) + "\n")
 
-    import json
     js = latest.with_name("latest.json")
     payload = dict(meta)
     payload["file"] = latest.name
@@ -90,6 +107,12 @@ def _staging(out_dir: Path, suffix: str) -> Path:
 
 def _publish(out_dir: Path, src: Path, *, keep_history: bool, meta: dict) -> Path:
     """Copy a finished image into out_dir as frameNNNN.* plus latest.*."""
+    return _publish_full(out_dir, src, keep_history=keep_history, meta=meta)[0]
+
+
+def _publish_full(out_dir: Path, src: Path, *, keep_history: bool,
+                  meta: dict) -> tuple[Path, dict]:
+    """As ``_publish``, plus the written sidecar (needed by the public mirror)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     ext = src.suffix.lower()
 
@@ -120,7 +143,6 @@ def _publish(out_dir: Path, src: Path, *, keep_history: bool, meta: dict) -> Pat
     _atomic_replace(staged_latest, latest)
 
     _write_sidecar(latest, meta)
-
     # Keep only the most recent frames to bound folder growth. A 4K 16-bit
     # frame is ~50 MB, so prune by total size, not by a fixed count.
     if keep_history:
@@ -137,7 +159,8 @@ def _publish(out_dir: Path, src: Path, *, keep_history: bool, meta: dict) -> Pat
                     old.with_suffix(old.suffix + ".txt").unlink(missing_ok=True)
                 except OSError:
                     pass
-    return history if keep_history else latest
+    sidecar = json.loads(latest.with_name("latest.json").read_text("utf-8"))
+    return (history if keep_history else latest), sidecar
 
 
 # --------------------------------------------------------------------------- #
@@ -199,6 +222,17 @@ def _write_companion_png(tiff_path: Path, out_dir: Path) -> Path | None:
         return None
 
 
+def _mirror_to_public(png: Path | None, sidecar: dict) -> None:
+    """Push the PNG to the public page's Blob store, if one is configured.
+
+    Best effort by design: pressing F9 must still publish locally when the
+    network is down or the token has expired.
+    """
+    if png is None or not png.is_file():
+        return
+    blob.publish_quietly(png, sidecar)
+
+
 def synth_frame(out_dir: Path, width: int, height: int, *, keep_history: bool) -> Path:
     _log(f"synthesising {width}x{height} test chart")
     icc = sRGB_profile_bytes()
@@ -218,10 +252,11 @@ def synth_frame(out_dir: Path, width: int, height: int, *, keep_history: bool) -
             "height": height,
             "bit_depth": 16,
             "icc": (sRGB_profile_path() or "none"),
-            "time": _dt.datetime.now().isoformat(timespec="seconds"),
+            **_local_stamp(),
         }
-        result = _publish(out_dir, tmp, keep_history=keep_history, meta=meta)
-        _write_companion_png(result if keep_history else out_dir / "latest.tif", out_dir)
+        result, sidecar = _publish_full(out_dir, tmp, keep_history=keep_history, meta=meta)
+        png = _write_companion_png(result if keep_history else out_dir / "latest.tif", out_dir)
+        _mirror_to_public(png, sidecar)
         return result
 
 
@@ -328,10 +363,11 @@ def grab_from_resolve(out_dir: Path, *, keep_history: bool, render_frame: bool) 
             "height": info["height"],
             "bit_depth": info["bits_per_sample"][0] if info["bits_per_sample"] else "?",
             "icc_bytes": info["icc_bytes"],
-            "time": _dt.datetime.now().isoformat(timespec="seconds"),
+            **_local_stamp(),
         }
-        path = _publish(out_dir, tagged, keep_history=keep_history, meta=meta)
-        _write_companion_png(out_dir / "latest.tif", out_dir)
+        path, sidecar = _publish_full(out_dir, tagged, keep_history=keep_history, meta=meta)
+        png = _write_companion_png(out_dir / "latest.tif", out_dir)
+        _mirror_to_public(png, sidecar)
         _log(f"{where} -> {info['width']}x{info['height']} "
              f"{meta['bit_depth']}-bit, {info['icc_bytes']} ICC bytes")
         return path

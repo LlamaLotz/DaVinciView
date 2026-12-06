@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex, nofollow">
+<title>DaVinciView</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  #frame {
+    display: block;
+    image-rendering: auto;
+    max-width: 100vw;
+    max-height: 100vh;
+    width: auto;
+    height: auto;
+  }
+  body.actual #stage { place-items: start; overflow: auto; }
+  body.actual #frame {
+    max-width: none;
+    max-height: none;
+    /* Exact device pixels: no smoothing when one source px = one device px. */
+    image-rendering: pixelated;
+  }
+  #hud {
+    position: fixed; left: 12px; bottom: 10px; z-index: 2;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #7a7a7a; background: rgba(0,0,0,.55); padding: 6px 9px;
+    border-radius: 6px; opacity: 0; transition: opacity .25s; pointer-events: none;
+    white-space: pre;
+  }
+  body.showhud #hud { opacity: .85; }
+  #hint {
+    position: fixed; top: 10px; right: 12px; z-index: 2;
+    font: 12px ui-monospace, Menlo, monospace; color: #555;
+    opacity: 0; transition: opacity .25s; pointer-events: none;
+  }
+  body.showhud #hint { opacity: 1; }
+  #err {
+    position: fixed; inset: auto 12px 12px 12px; color: #ff6b6b;
+    font: 12px ui-monospace, Menlo, monospace; display: none; white-space: pre-wrap;
+  }
+
+  /* Loading indicator, shown while a frame is being fetched or decoded. */
+  #loader {
+    position: fixed; inset: 0; z-index: 3;
+    display: flex; align-items: center; justify-content: center;
+    background: #000; opacity: 0; pointer-events: none;
+    transition: opacity .18s ease;
+  }
+  body.loading #loader { opacity: 1; pointer-events: auto; }
+  /* Once a frame is on screen, keep it there while the next one downloads. */
+  body.haveframe #loader {
+    background: radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,.6) 0%, rgba(0,0,0,.25) 35%, rgba(0,0,0,0) 70%);
+  }
+
+  .container {
+    --uib-size: 60px;
+    /* The page background is black, so the dots need to be light to show up. */
+    --uib-color: #8a8a8a;
+    --uib-speed: 2.6s;
+    --uib-dot-size: calc(var(--uib-size) * 0.23);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: var(--uib-size);
+    height: var(--uib-dot-size);
+    filter: url('#uib-jelly-ooze');
+  }
+
+  .dot {
+    position: absolute;
+    top: calc(50% - var(--uib-dot-size) / 2);
+    left: calc(0px - var(--uib-dot-size) / 2);
+    display: block;
+    height: var(--uib-dot-size);
+    width: var(--uib-dot-size);
+    border-radius: 50%;
+    background-color: var(--uib-color);
+    animation: stream var(--uib-speed) linear infinite both;
+    transition: background-color 0.3s ease;
+  }
+
+  .dot:nth-child(2) { animation-delay: calc(var(--uib-speed) * -0.2); }
+  .dot:nth-child(3) { animation-delay: calc(var(--uib-speed) * -0.4); }
+  .dot:nth-child(4) { animation-delay: calc(var(--uib-speed) * -0.6); }
+  .dot:nth-child(5) { animation-delay: calc(var(--uib-speed) * -0.8); }
+
+  @keyframes stream {
+    0%,
+    100% { transform: translateX(0) scale(0); }
+
+    50% { transform: translateX(calc(var(--uib-size) * 0.5)) scale(1); }
+
+    99.999% { transform: translateX(calc(var(--uib-size))) scale(0); }
+  }
+</style>
+</head>
+<body class="fit">
+  <div id="stage"><img id="frame" alt="" decoding="sync"></div>
+  <div id="loader">
+    <div class="container">
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+    </div>
+  </div>
+  <svg width="0" height="0" class="svg">
+    <defs>
+      <filter id="uib-jelly-ooze">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="blur" />
+        <feColorMatrix
+          in="blur"
+          mode="matrix"
+          values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -7"
+          result="ooze"
+        />
+        <feBlend in="SourceGraphic" in2="ooze" />
+      </filter>
+    </defs>
+  </svg>
+  <div id="hud"></div>
+  <div id="hint">1: fit &nbsp; 2: 1:1 &nbsp; space: toggle</div>
+  <div id="err"></div>
+
+<script>
+(function () {
+  const img = document.getElementById('frame');
+  const hud = document.getElementById('hud');
+  const err = document.getElementById('err');
+
+  const params = new URLSearchParams(location.search);
+  const interval = Math.max(500, parseInt(params.get('poll') || '5000', 10));
+
+  let mode = params.get('mode') === 'actual' ? 'actual' : 'fit';
+  let current = null;
+
+  function applyMode() {
+    document.body.classList.toggle('fit', mode === 'fit');
+    document.body.classList.toggle('actual', mode === 'actual');
+    if (mode === 'actual') sizeActual(); else clearSizing();
+    updateHud();
+  }
+
+  function clearSizing() {
+    img.style.width = '';
+    img.style.height = '';
+  }
+
+  // True 1:1: divide by devicePixelRatio so one source pixel covers one device
+  // pixel rather than one CSS pixel, which would be blurry on a Retina panel.
+  function sizeActual() {
+    if (!img.naturalWidth) return;
+    const dpr = window.devicePixelRatio || 1;
+    img.style.width = (img.naturalWidth / dpr) + 'px';
+    img.style.height = (img.naturalHeight / dpr) + 'px';
+  }
+
+  function clock(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  // What the sender's wall clock read at capture time. Built from the recorded
+  // string rather than parsed into a Date: a naive ISO string is read as UTC by
+  // some browsers and as local by others, so Date would shift it by hours.
+  function senderClock(info) {
+    if (!info || typeof info.time !== 'string') return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(info.time);
+    return m ? m[4] + ':' + m[5] + ':' + m[6] : '';
+  }
+
+  function updateHud() {
+    const bits = [];
+    const mine = current && current.mtime ? clock(new Date(current.mtime * 1000)) : '';
+    const theirs = senderClock(current);
+    if (mine || theirs) {
+      let stamp = mine || '';
+      if (mine && theirs) stamp += ' · ';
+      if (theirs) stamp += theirs + ' TP';
+      bits.push(stamp);
+    }
+    if (img.naturalWidth) bits.push(img.naturalWidth + 'x' + img.naturalHeight);
+    const dpr = window.devicePixelRatio || 1;
+    const exact = Math.abs(dpr - Math.round(dpr)) < 0.001;
+    bits.push('dpr ' + dpr.toFixed(2) + (exact ? '' : ' (scaled!)'));
+    bits.push(mode === 'actual' ? '1:1' : 'fit');
+    const shown = img.getBoundingClientRect().width * dpr;
+    if (img.naturalWidth && shown > 0) {
+      bits.push(Math.round((shown / img.naturalWidth) * 100) + '%');
+    }
+    if (mode === 'actual' && img.getBoundingClientRect().width > window.innerWidth + 1) {
+      bits.push('scroll to pan');
+    }
+    if (current && current.timecode) bits.push(current.timecode);
+    // The public page always shows the 8-bit PNG; say so rather than implying
+    // the 16-bit master is what is on screen.
+    bits.push('8-bit preview');
+    if (current && current.bit_depth) bits.push('(master ' + current.bit_depth + '-bit)');
+    hud.textContent = bits.join('  ');
+    hud.style.color = exact ? '#7a7a7a' : '#ffb84d';
+  }
+
+  function showError(msg) {
+    err.style.display = msg ? 'block' : 'none';
+    err.textContent = msg || '';
+  }
+
+  // --- loading indicator ---------------------------------------------------
+  let loadingSince = 0;
+  let hideTimer = null;
+  const MIN_SHOW_MS = 450;
+
+  function beginLoading() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (!document.body.classList.contains('loading')) {
+      loadingSince = Date.now();
+      document.body.classList.add('loading');
+    }
+  }
+
+  function endLoading() {
+    if (!document.body.classList.contains('loading')) return;
+    const shown = Date.now() - loadingSince;
+    const wait = Math.max(0, MIN_SHOW_MS - shown);
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      document.body.classList.remove('loading');
+      hideTimer = null;
+    }, wait);
+  }
+
+  function paint(info) {
+    if (!info || !info.png_url) {
+      showError('waiting for the first frame — press F9 on the ThinkPad');
+      return;
+    }
+
+    // The query string is both a cache-buster and part of the CDN cache key, so
+    // a new frame is fetched fresh while the stored object is overwritten in
+    // place rather than accumulating one object per press.
+    const v = info.mtime ? String(info.mtime).replace('.', '') : String(Date.now());
+    const url = info.png_url + '?v=' + v;
+    if (current && current.png_url === info.png_url && current.mtime === info.mtime
+        && img.dataset.url === url) {
+      return;
+    }
+    current = info;
+    img.dataset.url = url;
+    beginLoading();
+    img.onload = () => {
+      document.body.classList.add('haveframe');
+      if (mode === 'actual') sizeActual(); else clearSizing();
+      updateHud();
+      showError('');
+      endLoading();
+    };
+    img.onerror = () => {
+      showError('could not load ' + info.png_url);
+      endLoading();
+    };
+    img.src = url;
+  }
+
+  async function poll() {
+    try {
+      // Same-origin: vercel.json rewrites /api/latest to the Blob manifest, so
+      // no CORS preflight and no serverless function in the path.
+      const r = await fetch('/api/latest', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      paint(await r.json());
+    } catch (e) {
+      showError('viewer offline: ' + e.message);
+      endLoading();
+    }
+  }
+
+  function setMode(m) {
+    mode = m === 'actual' ? 'actual' : 'fit';
+    const url = new URL(location.href);
+    url.searchParams.set('mode', mode);
+    history.replaceState(null, '', url);
+    applyMode();
+  }
+
+  addEventListener('keydown', (e) => {
+    if (e.key === '1' || e.key === 'f') setMode('fit');
+    else if (e.key === '2' || e.key === 'a') setMode('actual');
+    else if (e.key === ' ' || e.key === 't') { setMode(mode === 'fit' ? 'actual' : 'fit'); e.preventDefault(); }
+    else if (e.key === 'h' || e.key === '?') document.body.classList.toggle('showhud');
+    else if (e.key === 'r') poll();
+  });
+  addEventListener('resize', () => { if (mode === 'actual') sizeActual(); updateHud(); });
+
+  if (params.get('hud') === '1') document.body.classList.add('showhud');
+  applyMode();
+  poll();
+  setInterval(poll, interval);
+})();
+</script>
+</body>
+</html>

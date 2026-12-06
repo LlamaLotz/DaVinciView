@@ -1,0 +1,15 @@
+# Only public/ is meant to deploy. This file is a second line of defence for
+# anyone who deploys from the repository root by mistake: the Resolve sender and
+# viewer describe a local setup and must never be published.
+app/
+shared/
+plan/
+*.py
+*.bat
+*.ps1
+*.ahk
+*.md
+.gitignore
+opencode.json
+nexus-mcp.mjs
+.freebuff/
