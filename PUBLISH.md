@@ -27,11 +27,10 @@ there is no server-side route to keep in sync, and therefore nothing to get
 wrong. If the store is ever recreated, one constant in `public/index.html` and
 the rewrite-free `vercel.json` are all that change.
 
-The upload goes straight to Blob, never through a Function, so the 4.5 MB body
-cap does not apply either. Both objects use fixed pathnames
-(`latest.png`, `latest.json`), so storage stays flat at about one frame instead
-of growing with every press. The page appends `?v=<mtime>`, and a query string
-is part of the CDN cache key, so a new frame is fetched fresh.
+The upload goes straight to Blob, never through a Function. Both objects use
+fixed pathnames (`latest.png`, `latest.json`), so storage stays flat at about one
+frame instead of growing with every press. The page appends `?v=<mtime>`, and a
+query string is part of the CDN cache key, so a new frame is fetched fresh.
 
 ## Cost
 
