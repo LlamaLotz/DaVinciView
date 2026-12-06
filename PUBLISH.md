@@ -16,9 +16,16 @@ Two Vercel limits decide the shape:
 
 * **Function responses cap at 4.5 MB.** A 50 MB TIFF cannot be served from a
   Function, so the public page always shows the 8-bit PNG.
-* **Blob URLs are meant for direct `<img>` loading.** Fetching them with
-  `fetch()` has a history of CORS failures, so the manifest is served same-origin
-  through a `vercel.json` rewrite instead of from the browser.
+* **A Function request body caps at 4.5 MB too**, and a 4K PNG sits on that
+  line, which is why the upload goes straight to Blob rather than through one.
+
+The page reads the manifest directly from the Blob host. That was checked rather
+than assumed: a plain `GET` to the store returns `Access-Control-Allow-Origin: *`,
+and a simple GET involves no preflight, so no rewrite or Function is needed. The
+practical benefit is that deploying really is "import the repo, press Deploy" —
+there is no server-side route to keep in sync, and therefore nothing to get
+wrong. If the store is ever recreated, one constant in `public/index.html` and
+the rewrite-free `vercel.json` are all that change.
 
 The upload goes straight to Blob, never through a Function, so the 4.5 MB body
 cap does not apply either. Both objects use fixed pathnames
@@ -46,8 +53,9 @@ is ever recreated.
    response to an upload rather than assuming: `*.public.blob.vercel-storage.com`
    is wildcard DNS, so every name resolves and DNS proves nothing.
 
-2. **Point the rewrite at that host.** `vercel.json` in the repository root holds
-   it (`/api/latest` -> `<store>.public.blob.vercel-storage.com/latest.json`).
+2. **Put the store id in the page.** `public/index.html` has one constant,
+   `MANIFEST`, pointing at `<store>.public.blob.vercel-storage.com/latest.json`.
+   The page fetches it directly; there is no rewrite and no Function.
 
 3. **Import the repository and press Deploy.** No build settings to change: the
    root `vercel.json` already pins the framework to "Other"
@@ -100,8 +108,8 @@ The first clock is yours, the second is the ThinkPad's at capture time. If the
 two agree, both machines are in the same timezone.
 
 If the page says *waiting for the first frame*, nothing has been published yet,
-or the rewrite host is wrong. Check the Blob host directly — a `404` on
-`latest.json` means the rewrite points at a store that does not exist:
+or the store id in `public/index.html` is wrong. Check the Blob host directly —
+a `404` on `latest.json` means the store does not exist:
 
 ```text
 https://<store-id>.public.blob.vercel-storage.com/latest.json

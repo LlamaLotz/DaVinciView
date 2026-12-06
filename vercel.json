@@ -2,12 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "outputDirectory": "public",
-  "rewrites": [
-    {
-      "source": "/api/latest",
-      "destination": "https://sxwk88tv1ccdhdxe.public.blob.vercel-storage.com/latest.json"
-    }
-  ],
   "headers": [
     {
       "source": "/(.*)",

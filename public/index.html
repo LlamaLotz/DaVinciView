@@ -139,6 +139,14 @@
   const params = new URLSearchParams(location.search);
   const interval = Math.max(500, parseInt(params.get('poll') || '5000', 10));
 
+  // Where the sender publishes: a public Blob store. Read straight from there
+  // rather than through a Vercel rewrite, because that keeps deploying to
+  // "import the repo, press Deploy" with no server config to get wrong.
+  // Blob sends Access-Control-Allow-Origin: * on GET, and a plain GET is a
+  // simple request, so no preflight is involved.
+  // If the store is ever recreated, change this one line.
+  const MANIFEST = 'https://sxwk88tv1ccdhdxe.public.blob.vercel-storage.com/latest.json';
+
   let mode = params.get('mode') === 'actual' ? 'actual' : 'fit';
   let current = null;
 
@@ -271,9 +279,13 @@
 
   async function poll() {
     try {
-      // Same-origin: vercel.json rewrites /api/latest to the Blob manifest, so
-      // no CORS preflight and no serverless function in the path.
-      const r = await fetch('/api/latest', { cache: 'no-store' });
+      // A fresh query string on every poll: the manifest is cached for 60s at
+      // the CDN edge, and a query string is part of the cache key, so this is
+      // what makes a new frame appear promptly. It also lets the fetch be a
+      // simple GET with no cache mode negotiation, which is the shape Blob's
+      // CORS handles without a preflight.
+      const url = MANIFEST + '?t=' + Date.now();
+      const r = await fetch(url);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       paint(await r.json());
     } catch (e) {
